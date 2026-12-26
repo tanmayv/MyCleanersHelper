@@ -1,0 +1,356 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fuzz: real Quick deliver & pay panel</title>
+<style>
+  body { font:13px/1.4 system-ui, sans-serif; margin:0; display:flex; height:100vh; }
+  #log { width:40%; overflow:auto; padding:12px; border-right:1px solid #ddd; }
+  iframe { flex:1; border:0; }
+  .bad { color:#b91c1c; } .good { color:#15803d; } pre { white-space:pre-wrap; font-size:11px; background:#f8fafc; padding:6px; }
+</style></head>
+<body>
+<div id="log"><h2>Fuzz run (real panel, fake portal)</h2><div id="status">starting…</div><div id="out"></div></div>
+<iframe id="f" src=""></iframe>
+<script>
+// Ported from design/mock/fuzz.html: random actions + invariant checks after every step, now against the real
+// extension panel (extension/panel.js) and an in-memory portal with injected faults. ?seed=N&steps=N&faults=0.2
+const P = new URLSearchParams(location.search);
+let seed = +(P.get('seed') || 1); const SEED = seed, STEPS = +(P.get('steps') || 3000), FAULTS = P.get('faults') || '0.2';
+const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+const pick = a => a[Math.floor(rnd() * a.length)];
+const out = document.getElementById('out'), status = document.getElementById('status');
+const failures = new Map();
+let errors = [], trace = [], seen = {}, skelH = 0;
+
+const QUERIES = ['455','98260','98270','412','00412','DEMO01-00418','demo01-00431',' 440 ','9826012345','98260 12345','5','45','00000','abc','','   ','💥','<b>x</b>','4'.repeat(60),'DEMO01-','0','-1','4 5 5','470','98260 99999','300','461','480'];
+const AMOUNTS = ['0','1','100','119.999','120','121','540','1e9','-5','abc','','0.005','1.005','  60 ','NaN','Infinity','12,0','100.5'];
+
+function fail(name, detail) {
+  const f = failures.get(name) || { count:0, example:null };
+  f.count++; if (!f.example) f.example = { detail, trace: trace.slice(-10) }; failures.set(name, f);
+}
+
+async function run() {
+  const W = document.getElementById('f').contentWindow, PN = W.__panel, S = PN.S, SH = PN.shadow, $ = PN.$, fake = W.__fake, Core = W.MCQCore;
+  W.addEventListener('error', e => errors.push(e.message));
+  W.addEventListener('unhandledrejection', e => errors.push('unhandled: ' + (e.reason && e.reason.message || e.reason)));
+  await PN.ready; await PN.idle();
+  const ev = (el, type) => el.dispatchEvent(new W.Event(type, { bubbles:true }));
+  const key = (el, k) => el.dispatchEvent(new W.KeyboardEvent('keydown', { key:k, bubbles:true }));
+  // The panel is a page since rev 9 (no .open overlay state): visible = not inside .hide and laid out.
+  const visible = el => !!el && !el.closest('.hide') && el.offsetParent !== null;
+  const all = sel => [...SH.querySelectorAll(sel)];
+  const money = t => { const m = (t||'').match(/₹([\d,]+\.\d\d)/); return m ? +m[1].replace(/,/g,'') * 100 : null; };
+  const writes = () => fake.log.filter(l => /^(PATCH|POST) \/orders/.test(l)).length;
+  const enter = () => { const f = $('qform'); f.requestSubmit ? f.requestSubmit() : ev(f, 'submit'); };
+
+  const actions = [
+    ['type query', () => { if (!visible($('q'))) return 'hidden'; const q = pick(QUERIES); $('q').value = q; ev($('q'),'input'); if (rnd() < .8) enter(); return q; }],
+    ['click Find', () => { if (visible($('go'))) $('go').click(); }],
+    ['click clear', () => { if (visible($('qclear'))) $('qclear').click(); }],
+    ['Escape', () => { if (visible($('q'))) key($('q'),'Escape'); }],
+    ['click card', () => {
+      const cards = all('.ocard').filter(visible); if (!cards.length) return 'none';
+      const c = pick(cards), before = cards.map(x => [x.offsetTop, x.offsetHeight, x.offsetWidth].join()), lh = $('rows').offsetHeight;
+      c.click();
+      const after = cards.map(x => [x.offsetTop, x.offsetHeight, x.offsetWidth].join());
+      if (before.join('|') !== after.join('|') || lh !== $('rows').offsetHeight) fail('layout shift on card click', { before, after });
+      return c.dataset.id;
+    }],
+    ['click status', () => { const b = all('.tgt button').filter(visible); if (b.length) { const x = pick(b); x.click(); return x.dataset.to + (x.disabled ? ' (disabled)' : ''); } }],
+    ['set amount', () => {
+      const ins = all('input.amt').filter(visible); if (!ins.length) return;
+      const inp = pick(ins), v = pick(AMOUNTS); inp.click(); inp.value = v; ev(inp,'input'); if (rnd() < .7) ev(inp,'change'); return v;
+    }],
+    // Per-challan Unpaid | Cash | UPI tracker (rev 11).
+    ['pay tracker', () => { const b = all('.pay button').filter(visible); if (b.length) { const x = pick(b); x.click(); return x.dataset.pay + (x.disabled ? ' (disabled)' : ''); } }],
+    ['toggle print', () => { if (visible($('printAfter'))) $('printAfter').click(); }],
+    ['primary', () => { if (!$('primary').disabled && visible($('primary'))) $('primary').click(); }],
+    ['back', () => { if (visible($('back')) && !$('back').disabled) $('back').click(); }],
+    ['retry', () => { const b = all('[data-retry]').filter(visible); if (b.length) { const x = pick(b); x.click(); return x.dataset.retry; } }],
+    ['print again', () => { if (visible($('rcptPrint'))) $('rcptPrint').click(); }],
+    // Agent access lives in the header ⚙ popover (rev 12).
+    ['settings menu', () => { const r = rnd(); if (r < .4) $('gear').click(); else if (r < .6) SH.querySelector('.ph h2').click();
+      else if (r < .75) $('pop').dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })); return $('pop').classList.contains('hide') ? 'closed' : 'open'; }],
+    ['access switch', () => { if (visible($('accOn').parentElement)) { $('accOn').click(); return S.agentOn; } }],
+    ['double-click primary', () => { const b = $('primary'); if (!b.disabled && visible(b)) { b.click(); b.dispatchEvent(new W.MouseEvent('click', { bubbles:true, detail:2 })); } }],
+    ['list row', () => { const c = all('#plist .prow').filter(visible); if (c.length) { const r = pick(c); r.click(); return r.dataset.code; } }],
+    ['type partial', () => { if (!visible($('q'))) return; const q = pick(['4','45','Sample','c','9826','xyz','DEMO','00','E &']); $('q').value = q; ev($('q'),'input'); return q; }],
+    // Bulk edit (mock v6), ported from design/mock/fuzz.html.
+    ['bulk toggle', () => { if (!visible($('bulkT'))) return 'hidden'; const was = S.bulk, dis = $('bulkT').disabled; $('bulkT').click();
+      if (!dis && (S.bulk === was || S.bsel.size || S.plan || S.step !== 'pick' || S.cust || S.anchor)) fail('bulk toggle left state behind', { bulk: S.bulk, n: S.bsel.size, step: S.step });
+      return S.bulk; }],
+    ['bulk row', () => {
+      const rows = all('#plist .prow[data-id]').filter(visible); if (!rows.length) return 'none';
+      const r = pick(rows), shift = rnd() < .45, anc = S.anchor, ids = rows.map(x => x.dataset.id), on = S.bulk && S.step === 'pick';
+      const before = rows.map(x => [x.offsetTop, x.offsetHeight, x.offsetWidth].join());
+      const had = S.bsel.has(r.dataset.id);
+      r.dispatchEvent(new W.MouseEvent('click', { bubbles: true, shiftKey: shift }));
+      if (on) {
+        const after = rows.map(x => [x.offsetTop, x.offsetHeight, x.offsetWidth].join());
+        if (before.join('|') !== after.join('|')) fail('layout shift on bulk row click', {});
+        const a = ids.indexOf(anc), b = ids.indexOf(r.dataset.id);
+        if (shift && a >= 0) { const [lo, hi] = a < b ? [a, b] : [b, a]; seen.shiftRange = (seen.shiftRange || 0) + 1;
+          ids.slice(lo, hi + 1).forEach(id => { if (!S.bsel.has(id)) fail('shift-click range not fully selected', { id, anc, to: r.dataset.id }); }); }
+        else if (S.bsel.has(r.dataset.id) === had) fail('click did not toggle the order', r.dataset.id);
+        if (S.anchor !== r.dataset.id) fail('anchor not updated to last click', S.anchor);
+        if (S.cust || S.view !== 'list') fail('bulk row click opened a customer', S.view);
+      }
+      return (shift ? 'shift ' : '') + r.dataset.code; }],
+    ['bulk button', () => { const b = [$('bProc'), $('bReady'), $('bDeliv')].filter(x => visible(x) && !x.disabled); if (!b.length) return 'none'; const x = pick(b); x.click(); seen.bulkButton = (seen.bulkButton || 0) + 1; return x.dataset.to; }],
+    ['bulk clear', () => { if (visible($('bClear'))) { $('bClear').click(); if (S.bsel.size || S.anchor) fail('clear selection left orders selected', S.bsel.size); } }],
+    ['bulk select many', () => {                     // a quick way into bigger batches: click the first row, Shift+click a later one
+      if (!(S.bulk && S.step === 'pick')) return 'skip';
+      const rows = all('#plist .prow[data-id]').filter(visible); if (rows.length < 2) return 'few';
+      const i = Math.floor(rnd() * rows.length), j = Math.floor(rnd() * rows.length);
+      rows[i].click(); rows[j].dispatchEvent(new W.MouseEvent('click', { bubbles: true, shiftKey: true })); return `${i}..${j}`; }],
+    // Print bill / Print tag (mock v6): per card and from the bulk bar; must change nothing at all.
+    ['print card', () => { const b = all('.oprint .plink').filter(x => visible(x) && !x.disabled); if (!b.length) return 'none'; const x = pick(b);
+      x.click(); seen.printCard = (seen.printCard || 0) + 1; return x.dataset.p + ' ' + x.closest('.ocard').dataset.id; }],
+    ['print bulk', () => { const b = [$('bBills'), $('bTags')].filter(x => visible(x) && !x.disabled); if (!b.length) return 'none'; const x = pick(b);
+      x.click(); seen.printBulk = (seen.printBulk || 0) + 1; return x.id + ' ' + S.bsel.size; }],
+    ['language', async () => {
+      const snap = () => JSON.stringify([S.step, S.view, [...S.sel], S.plan && S.plan.items.length, S.cust && S.cust.custId, S.bulk, [...S.bsel], S.anchor]);
+      const before = snap(); (rnd() < .5 ? $('lEn') : $('lHi')).click(); const after = snap();
+      if (before !== after) fail('language switch changed state', { before, after });
+      await new Promise(r => setTimeout(r, 0));
+      if (W.__storage.peek().lang !== S.lang) fail('language not remembered', S.lang); return S.lang; }],
+    ['random point', () => { const r = $('panel').getBoundingClientRect(); const el = SH.elementFromPoint(r.left + rnd()*r.width, r.top + rnd()*r.height); if (el && el.closest('.panel')) { if (el.click) el.click(); else el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, composed: true })); } return el && el.tagName; }],   // SVG icons have no .click()
+    // The counter keeps taking orders: without this a long run closes every sample order and stops exercising writes.
+    ['new order at counter', () => {
+      const open = [...fake.db.values()].filter(o => !['delivered', 'cancelled'].includes(o.status)).length;
+      if (open >= 4 || fake.db.size >= 80) return 'skip';
+      const o = fake.addOrder(); seen.newOrders = (seen.newOrders || 0) + 1; return o.challanNumber + ' ' + o.status; }],
+    ['reopen', () => PN.open()],
+    ['refresh list', () => { if (visible($('reload'))) $('reload').click(); }],
+    // No keyboard shortcut: Alt+D (and Option+D's "∂") must not open or close the panel.
+    ['alt+d', () => {
+      const snap = () => JSON.stringify([S.step, S.view, [...S.sel.keys()], W.getComputedStyle(PN.host).display, PN.host.isConnected]);
+      const before = snap();
+      for (const key of ['d', 'D', '∂']) W.document.dispatchEvent(new W.KeyboardEvent('keydown', { key, code: 'KeyD', altKey: true, bubbles: true }));
+      if (snap() !== before) fail('a keyboard shortcut changed the page', before);
+    }],
+    // Agent activity arrives from the service worker through storage; it must read as plain words.
+    ['agent activity', async () => {
+      const kinds = [{ kind: 'status', ok: true }, { kind: 'find', ok: true, query: '455' }, { kind: 'preview', ok: true, codes: ['DEMO01-00406'] },
+        { kind: 'apply', ok: true, codes: ['DEMO01-00406'], delivered: true, paidPaise: 41000, method: 'upi', printed: true },
+        { kind: 'apply', ok: true, codes: ['DEMO01-00403'], ready: true, paidPaise: 0 }, { kind: 'list', ok: false, err: 'agent_access_off' },
+        { kind: 'print', ok: true, codes: ['DEMO01-00406'], textOnly: true }, { cmd: 'mcq list', ok: true, note: 'read' }];
+      const cur = (W.__storage.peek().activity || []).slice(-20);
+      await W.__storage.set({ activity: cur.concat({ at: Date.now(), ...pick(kinds) }) });
+    }],
+  ];
+
+  function check(name, stepBefore, writesBefore) {
+    const step = S.step, sel = S.sel, cust = S.cust;
+    seen[step] = (seen[step]||0) + 1; if (cust && cust.orders.length === 1) seen.single = (seen.single||0) + 1;
+    if (step === 'pick') seen['view:' + S.view] = (seen['view:' + S.view]||0) + 1;
+    if (step === 'done' && S.results && S.results.some(r => r.pay === 'error' || r.status === 'error')) seen.failResult = (seen.failResult||0) + 1;
+    // The panel never shows command text or a shortcut hint (rev 8).
+    const shown = SH.textContent;
+    if (/\bmcq\b|--confirm|--order|Alt\+D/i.test(shown)) fail('command text or shortcut hint visible in the panel', (shown.match(/.{0,40}(\bmcq\b|--confirm|--order|Alt\+D).{0,40}/i) || [])[0]);
+    // Rev 13: skeleton rows have the geometry of real rows (nothing jumps when the data arrives).
+    const sk = SH.querySelector('#plist .prow.skel'), real = SH.querySelector('#plist .prow:not(.skel)');
+    if (sk && visible(sk)) { skelH = sk.getBoundingClientRect().height; seen.skeleton = (seen.skeleton || 0) + 1; }
+    if (real && visible(real) && skelH && Math.abs(real.getBoundingClientRect().height - skelH) > 0.5) fail('skeleton row height != real row height', { skelH, real: real.getBoundingClientRect().height });
+    if (S.load === 'loading' && S.view === 'list' && !S.orders.length && S.step === 'pick' && !sk) fail('no skeleton while the first load runs', 1);
+    if ($('cList').classList.contains('running') !== (S.step === 'confirm' && !!S.running)) fail('apply skeleton state != running', { running: S.running, step });
+    // Rev 15: challans are shown without leading zeros (the portal value stays in the data).
+    const zero = all('#plist .prow:not(.skel) .pch, .ocode small').map(e => e.textContent.replace(/^#/, '')).find(s => /^0\d/.test(s));
+    if (zero) fail('challan shown with leading zeros', zero);
+    // Rev 12: no agent-access strip or text on the page; only the ⚙ popover shows it, and the gear reflects the switch.
+    if ($('pop').classList.contains('hide')) {
+      const vis = $('panel').innerText, t = W.MCQI18N[S.lang];
+      if (vis.includes(t.agentAccess) || vis.includes(t.agentWho)) fail('agent access text visible outside the ⚙ menu', S.lang);
+      if ($('gear').getAttribute('aria-expanded') !== 'false') fail('gear aria-expanded while closed', 1);
+    } else seen.settingsOpen = (seen.settingsOpen || 0) + 1;
+    if ($('access').classList.contains('off') === S.agentOn || $('accOn').checked !== S.agentOn) fail('gear/switch state != agent access', S.agentOn);
+    if (SH.getElementById('activity').closest('.gearpop') === null || SH.getElementById('access').closest('.gearpop') === null) fail('access/activity outside the ⚙ menu', 1);
+    if (SH.querySelector('.ph #stepPick, .ph #stepConfirm, .ph #stepDone')) fail('page steps nested in the header (template broken)', 1);
+    const steps = ['stepPick','stepConfirm','stepDone'].filter(id => !$(id).classList.contains('hide'));
+    if (steps.length !== 1 || steps[0] !== 'step' + step[0].toUpperCase() + step.slice(1)) fail('exactly the current step visible', { steps, step });
+
+    // Writes only from a confirm/done-step click (Yes apply / Retry): never from the pick step or a double click.
+    const w = writes();
+    // Bulk: a forward-only batch applies straight from its button on the pick step (mock v6); anything with a move back needs the confirm.
+    const bulkForward = stepBefore === 'pick' && S.plan && S.plan.bulk && !S.plan.hasBackward && (name === 'bulk button' || name === 'random point');
+    if (w !== writesBefore && !(((name === 'primary' || name === 'double-click primary') && stepBefore === 'confirm') || (name === 'retry' && stepBefore === 'done') || (name === 'random point' && stepBefore !== 'pick') || bulkForward))
+      fail('portal write outside confirm/retry', { name, stepBefore, w, writesBefore, bulk: S.plan && S.plan.bulk });
+    if (name === 'double-click primary' && stepBefore === 'pick' && w !== writesBefore) fail('double click skipped the confirm screen', w);
+    const bad = fake.audit(); if (bad.length) fail('portal invariant broken (overpay / duplicate / bad transition)', bad);
+
+    for (const [id, s] of sel) {
+      const o = cust && cust.orders.find(x => x.id === id);
+      if (!o) { fail('selection points at missing order', id); continue; }
+      if (!(Number.isInteger(s.amt) && s.amt >= 0 && s.amt <= o.balPaise)) fail('amount outside 0..balance (integer paise)', { code:o.code, amt:s.amt, bal:o.balPaise });
+      if (s.to != null && !Core.canTarget(o, s.to)) fail('target the portal does not allow', { code:o.code, status:o.status, to:s.to });
+      // Tracker and amount agree: Unpaid collects nothing; a positive amount always has Cash or UPI.
+      if (!['unpaid', 'cash', 'upi'].includes(s.pay)) fail('pay tracker value', { code:o.code, pay:s.pay });
+      if (s.pay === 'unpaid' && s.amt !== 0) fail('Unpaid with an amount', { code:o.code, amt:s.amt });
+      if (s.amt > 0 && s.pay === 'unpaid') fail('amount without Cash/UPI', { code:o.code, amt:s.amt });
+      const card = SH.querySelector(`.ocard[data-id="${CSS.escape(id)}"]`), on = card && card.querySelector('.pay .on');
+      if (card && (!on || on.dataset.pay !== s.pay)) fail('tracker highlight != selection', { code:o.code, pay:s.pay, on: on && on.dataset.pay });
+    }
+    const picked = PN.picked(), sum = picked.reduce((a,x) => a + x.s.amt, 0), btn = $('primary');
+    // Bulk edit invariants (mock v6).
+    const bar = S.bulk && step === 'pick';
+    if (S.bulk) seen['bulk_' + step] = (seen['bulk_' + step] || 0) + 1;
+    if ($('bulkBar').classList.contains('hide') === bar) fail('bulk bar visibility wrong', { bulk: S.bulk, step });
+    if (btn.classList.contains('hide') !== bar) fail('primary button shown with the bulk bar (or hidden without it)', { bulk: S.bulk, step });
+    if ($('bulkT').getAttribute('aria-pressed') !== String(S.bulk)) fail('bulk toggle aria-pressed wrong', S.bulk);
+    if (!S.bulk && (S.bsel.size || all('#plist .prow.sel').length)) fail('selection or highlight outside bulk mode', S.bsel.size);
+    if (!S.bulk && $('plist').classList.contains('bulk')) fail('bulk list styling outside bulk mode', 1);
+    if (S.bulkBusy) fail('bulk re-read still marked busy after the panel settled', S.bulkBusy);
+    if (bar) {
+      if (S.cust || S.view !== 'list' || !$('found').classList.contains('hide')) fail('customer view opened in bulk mode', S.view);
+      const cnt = +(($('bCount').textContent.match(/\d+/) || [-1])[0]); if (cnt !== S.bsel.size) fail('bulk count != selection', { cnt, n: S.bsel.size });
+      [$('bProc'), $('bReady'), $('bDeliv')].forEach(x => { if (x.disabled !== (S.bsel.size === 0)) fail('bulk button enabled state wrong', { to: x.dataset.to, n: S.bsel.size }); });
+      all('#plist .prow[data-id]').forEach(r => { if (r.classList.contains('sel') !== S.bsel.has(r.dataset.id)) fail('bulk row highlight != selection', r.dataset.code);
+        if (r.getAttribute('aria-pressed') !== String(S.bsel.has(r.dataset.id))) fail('bulk row aria-pressed != selection', r.dataset.code); });
+      if (!visible($('bHint'))) fail('bulk hint hidden in bulk mode', 1);
+      if (!$('plist').classList.contains('bulk')) fail('bulk list styling missing', 1);
+      [$('bBills'), $('bTags')].forEach(x => { if (!visible(x)) fail('bulk print button hidden', x.id); if (x.disabled !== (S.bsel.size === 0 || !!S.printing)) fail('bulk print button enabled state wrong', { id: x.id, n: S.bsel.size });
+        const cnt = +((x.textContent.match(/\d+/) || [-1])[0]); if (!S.printing && cnt !== S.bsel.size) fail('bulk print count != selection', { id: x.id, cnt, n: S.bsel.size }); });
+      if (S.load === 'ok') { const open = new Set(S.orders.map(o => o.id)); for (const id of S.bsel) if (!open.has(id)) fail('selected order not in the open list', id); }
+      if (S.bsel.size > 1) seen.bulkMany = (seen.bulkMany || 0) + 1;
+    }
+    const RK = Core.STATUS_RANK;
+    if (S.plan && S.plan.bulk) {
+      const p = S.plan;
+      p.items.forEach(i => {
+        if (i.fromStatus === i.toStatus) fail('bulk plan includes a no-op change', i.code);
+        if (i.toStatus !== Core.BULK_TARGETS[p.to]) fail('bulk item target != button', { code: i.code, to: i.toStatus });
+        if (i.amountPaise !== (p.to === 'deliv' ? i.balPaise : 0)) fail('bulk amount wrong (Delivered = full balance, else 0)', { code: i.code, to: p.to, amt: i.amountPaise, bal: i.balPaise });
+        if (i.method !== (i.amountPaise > 0 ? 'upi' : null)) fail('bulk payment method not UPI', { code: i.code, m: i.method });
+        if (i.backward !== (RK[i.toStatus] < RK[i.fromStatus])) fail('backward flag wrong', i.code);
+      });
+      p.skipped.forEach(i => { if (i.reason === 'same' ? i.fromStatus !== Core.BULK_TARGETS[p.to] : Core.isOpen({ status: i.fromStatus })) fail('skipped order should have been changed', { code: i.code, reason: i.reason }); });
+      if (!Object.isFrozen(p.skipped)) fail('bulk skipped list not frozen', 1);
+      if (step === 'confirm') { seen.bulkConfirm = (seen.bulkConfirm || 0) + 1;
+        if (!p.hasBackward) fail('confirm shown for a forward-only bulk change', p.to);
+        if (!SH.querySelector('.confirm').classList.contains('warn')) fail('bulk confirm not shown as a warning', 1);
+        if (all('#cList li.back').length !== p.items.filter(i => i.backward).length) fail('backward orders not marked on confirm', 1); }
+      if (step === 'done') { seen.bulkDone = (seen.bulkDone || 0) + 1;
+        if (p.hasBackward && S.confirmed !== p) fail('backward change applied without confirmation', p.to);
+        if (S.running) fail('bulk still running after the panel settled', 1);
+        const printLine = !!$('bPrint');
+        if ($('rList').children.length !== p.items.length + p.skipped.length + (printLine ? 1 : 0)) fail('bulk result rows wrong', { got: $('rList').children.length, items: p.items.length, skipped: p.skipped.length, printLine });
+        if (all('#rList li.skel').length) fail('bulk result row still a skeleton after it finished', 1);
+        if (!$('rcptWrap').classList.contains('hide')) fail('single receipt preview shown in bulk', 1);
+        if (S.results) {
+          if (S.results.length !== p.items.length) fail('bulk results != items', S.results.length);
+          const bills = Core.billIds(p, S.results).size;
+          if (printLine !== (bills > 0)) fail('bulk print line shown wrong', { printLine, bills });
+          if (bills) seen.bulkPrinted = (seen.bulkPrinted || 0) + 1;
+          if (S.results.some(r => r.status === 'error' || r.pay === 'error')) seen.bulkFail = (seen.bulkFail || 0) + 1;
+          for (const r of S.results) { const i = p.items.find(x => x.id === r.id), o = fake.db.get(r.id);
+            if (r.status === 'ok' && o.status !== i.toStatus) fail('result says moved but the portal disagrees', { code: r.code, portal: o.status, want: i.toStatus });
+            if (r.pay === 'ok' && !o.payments.some(x => x.method === 'upi' && x.amountInPaise === i.amountPaise)) fail('result says paid but no UPI payment in the portal', r.code);
+            if (r.pay === 'ok' && i.amountPaise !== i.balPaise) fail('bulk paid other than the full balance', r.code);
+            if (r.status === 'error' && r.pay === 'ok') fail('paid although the status change failed', r.code); }
+        }
+      }
+    }
+    if (step === 'pick' && !S.bulk) {
+      if (btn.disabled !== (picked.length === 0)) fail('Apply enabled state wrong', { disabled:btn.disabled, picked:picked.length });
+      const shown = money(btn.textContent); if (sum > 0 && shown !== sum) fail('button total != sum of amounts', { shown, sum });
+    }
+    if (step === 'pick') {
+      const q = $('q').value.trim();
+      const emptyOn = !$('empty').classList.contains('hide'), foundOn = !$('found').classList.contains('hide'), nfOn = !$('notFound').classList.contains('hide');
+      if ([emptyOn, foundOn, nfOn].filter(Boolean).length !== 1) fail('list/found/not-found must show exactly one', { emptyOn, foundOn, nfOn });
+      if (!q && (foundOn || nfOn)) fail('results shown for empty search', q);
+      if (emptyOn && S.load === 'ok') { const n = all('#plist .prow').length, want = PN.listRows().length;
+        if (n !== want) fail('list rows != open orders matching filter', { n, want, q: $('q').value }); }
+      if (emptyOn && all('#plist .prow').some(r => { const o = S.orders.find(x => x.code === r.dataset.code); return !o || !Core.isOpen(o); })) fail('closed order in open list', 1);
+      if ($('qclear').classList.contains('hide') === !!$('q').value) fail('clear button visibility wrong', $('q').value);
+      all('.ocard').filter(visible).forEach(c => { const id = c.dataset.id, inp = c.querySelector('input.amt');
+        if (c.classList.contains('sel') !== sel.has(id)) fail('card highlight != selection', id);
+        // Editable only when selected and not Unpaid (Unpaid locks the amount at 0, mock v6).
+        if (!inp.disabled && inp.readOnly !== (!sel.has(id) || sel.get(id).pay === 'unpaid')) fail('amount editable state wrong', { id, pay: sel.has(id) && sel.get(id).pay });
+        if (cust.orders.length === 1 && !sel.has(id)) fail('single order not selected', id);
+        c.querySelectorAll('.tgt button').forEach(b => { const o = cust.orders.find(x => x.id === id); if (b.disabled === Core.canTarget(o, b.dataset.to)) fail('disabled target button wrong', { id, to: b.dataset.to }); });
+        const pl = [...c.querySelectorAll('.oprint .plink')].map(b => b.dataset.p).join();
+        if (pl !== 'bill,tag') fail('card lacks Print bill / Print tag', { id, pl }); });
+    }
+    const plan = S.plan;
+    if (step !== 'pick' && !plan) fail('confirm/done without a frozen plan', step);
+    if (step === 'pick' && plan) fail('plan left over on pick step', plan.items.length);
+    if (plan && !Object.isFrozen(plan.items)) fail('plan not frozen', 1);
+    if (step === 'confirm' && plan) {
+      if (money($('cTotal').textContent) !== plan.collectPaise) fail('confirm total != plan', { t: $('cTotal').textContent, ps: plan.collectPaise });
+      if ($('cList').children.length !== plan.items.length) fail('confirm list count wrong', plan.items.length);
+    }
+    if (step === 'done' && plan && !plan.bulk && S.results) {
+      const txt = $('rcpt').textContent, m = txt.match(/PAID \((UPI \+ Cash|UPI|Cash)\)\s+₹([\d,]+\.\d\d)/);
+      const exp = S.results.filter(r => r.pay === 'ok').reduce((a, r) => a + r.paidPaise, 0);
+      if (exp > 0 && (!m || Math.round(+m[2].replace(/,/g,'') * 100) !== exp)) fail('receipt PAID != successful payments', { receipt: m && m[2], exp });
+      if (exp === 0 && !/PAID \([^)]*\)\s+₹0\.00/.test(txt)) fail('receipt with nothing paid must say ₹0.00', txt.slice(-200));
+      const paidItems = plan.items.filter(i => S.results.some(r => r.id === i.id && r.pay === 'ok'));
+      if (m && exp && m[1] !== Core.methodsLabel(paidItems.map(i => i.method))) fail('receipt method wrong', { got: m[1], methods: paidItems.map(i => i.method) });
+      if (paidItems.length > 1 && new Set(paidItems.map(i => i.method)).size > 1) seen.mixedPaid = (seen.mixedPaid || 0) + 1;
+      // Each order was paid with its own method in the portal.
+      for (const i of paidItems) { const o = fake.db.get(i.id);
+        if (!o.payments.some(p => p.amountInPaise === i.amountPaise && p.method === i.method)) fail('portal payment method != the challan\'s', { code: i.code, method: i.method }); }
+      if ($('rList').children.length !== plan.items.length) fail('result rows != changes', plan.items.length);
+      const paidN = S.results.filter(r => r.pay === 'ok').length, rcptShown = !$('rcptWrap').classList.contains('hide');
+      if (rcptShown !== (plan.print && paidN > 0)) fail('receipt shown when it should not be (or vice versa)', { rcptShown, print: plan.print, paidN });
+      // What the panel says was paid is what the portal recorded.
+      for (const r of S.results) if (r.pay === 'ok') { const o = fake.db.get(r.id), i = plan.items.find(x => x.id === r.id);
+        if (o.balanceInPaise > i.balPaise - i.amountPaise) fail('result says paid but portal balance not reduced', { code: r.code }); }
+    }
+    if (/NaN|undefined|Infinity|\[object/.test($('panel').innerText)) fail('NaN/undefined/Infinity visible in panel', $('panel').innerText.match(/.{0,30}(NaN|undefined|Infinity|\[object).{0,30}/)[0]);
+    if (SH.querySelector('#plist b, #rows i, #cName b')) fail('portal text rendered as HTML', 1);
+    if (errors.length) { fail('JS error', errors.slice()); errors = []; }
+  }
+
+  let n = 0;
+  while (n < STEPS) {
+    for (let k = 0; k < 200 && n < STEPS; k++, n++) {
+      const [name, fn] = pick(actions), stepBefore = S.step, wb = writes();
+      // Print only: nothing in the panel or the portal may change, and the right orders are printed.
+      const printSnap = () => JSON.stringify([S.step, S.view, [...S.sel], [...S.bsel], S.anchor, S.bulk, S.plan && S.plan.items.length, S.cust && S.cust.custId,
+        [...fake.db.values()].map(o => [o.status, o.version, o.balanceInPaise, o.payments.length])]);
+      const isPrint = name === 'print card' || name === 'print bulk', before = isPrint ? printSnap() : null, prints = W.__printOnly.length, bselBefore = [...S.bsel];
+      let r; try { r = await fn(); } catch (e) { fail('action threw', name + ': ' + e.message); }
+      await PN.idle();
+      if (isPrint && r !== 'none') {
+        if (printSnap() !== before) fail('print changed the panel or the portal', { name, r });
+        const last = W.__printOnly[W.__printOnly.length - 1];
+        if (W.__printOnly.length !== prints + 1 || !last) fail('print did not run exactly once', { name, n: W.__printOnly.length - prints });
+        else {
+          const want = name === 'print bulk' ? bselBefore : [r.split(' ')[1]];
+          if (JSON.stringify(last.ids.slice().sort()) !== JSON.stringify(want.slice().sort())) fail('printed other orders than chosen', { name, got: last.ids, want });
+          if (last.kind === 'bill' && last.r.sent !== want.length) fail('not one bill per order', { sent: last.r.sent, n: want.length });
+          const pieces = want.reduce((a, id) => a + fake.db.get(id).clothTags.length, 0);
+          if (last.kind === 'tag' && (last.r.labels !== pieces || last.r.sent !== pieces)) fail('not one tag per piece', { labels: last.r.labels, pieces });
+          if (!$('toast').classList.contains('on') || !$('toast').textContent) fail('no print feedback shown', name);
+          if (S.printing) fail('still printing after the panel settled', S.printing);
+        }
+      }
+      trace.push(name + (r !== undefined ? ' → ' + r : ''));
+      try { check(name, stepBefore, wb); } catch (e) { fail('check threw', e.message + ' ' + e.stack); }
+    }
+    status.textContent = `step ${n} / ${STEPS} (seed ${SEED}, faults ${FAULTS})`;
+    await new Promise(r => setTimeout(r, 0));
+  }
+  const pays = [...fake.db.values()].reduce((a, o) => a + o.payments.length, 0);
+  seen.payments = pays; seen.writes = writes();
+  // Guard against a harness that silently stops driving the panel (rev 9-11 regression: visible() was always false).
+  if (STEPS >= 1000 && (!seen.confirm || !seen.done || !seen.writes)) fail('fuzz coverage too low: never reached confirm/done/write', { confirm: seen.confirm, done: seen.done, writes: seen.writes }); seen.printed = W.__printed.length;
+  if (STEPS >= 2000 && (!seen.bulkDone || !seen.bulkConfirm || !seen.shiftRange)) fail('fuzz coverage too low: bulk never reached done/confirm/shift range', { bulkDone: seen.bulkDone, bulkConfirm: seen.bulkConfirm, shiftRange: seen.shiftRange });
+  seen.printOnly = W.__printOnly.length;
+  if (STEPS >= 2000 && (!seen.printCard || !seen.printBulk)) fail('fuzz coverage too low: print card / print bulk never clicked', { printCard: seen.printCard, printBulk: seen.printBulk });
+  report();
+}
+function report() {
+  const rows = [...failures.entries()];
+  status.innerHTML += ' · coverage ' + JSON.stringify(seen) + (rows.length ? ` · <b class="bad">FAIL: ${rows.length} invariant(s) broken</b>` : ' · <b class="good">PASS: no invariant broken</b>');
+  out.innerHTML = rows.map(([k,v]) => `<h3 class="bad">${k} ×${v.count}</h3><pre>${JSON.stringify(v.example, null, 1).replace(/</g,'&lt;')}</pre>`).join('');
+  window.FUZZ_RESULT = { pass: !rows.length, failures: Object.fromEntries(rows.map(([k,v]) => [k, { count: v.count, example: v.example }])), coverage: seen };
+  document.title = rows.length ? 'FUZZ FAIL' : 'FUZZ PASS';
+}
+const F = document.getElementById('f');
+F.onload = () => setTimeout(() => run().catch(e => { fail('harness crashed', e.message + ' ' + e.stack); report(); }), 300);
+try { F.contentWindow.localStorage.removeItem('mcq.storage'); } catch {}
+F.src = `panel.html?seed=${SEED}&faults=${FAULTS}`;
+</script>
+</body></html>

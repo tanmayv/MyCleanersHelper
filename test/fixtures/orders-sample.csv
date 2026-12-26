@@ -1,0 +1,7 @@
+challan,name,phone,items,notes,due
+MCQTEST-01,Sample Customer,9800000001,steam_ironing/men/shirt=3;laundry/laundry/wash-and-fold=2.5kg:12,fold shirts,
+MCQTEST-02,Second Sample,+91 98000 00002,dry_cleaning/men/shirt=1,,
+MCQTEST-03,Typo Row,9800000003,steam_ironing/men/shrt=2,,
+MCQTEST-01,Duplicate Challan,9800000004,steam_ironing/men/shirt=1,,
+455,Existing Challan,9800000005,steam_ironing/men/shirt=1,,
+MCQTEST-06,Bad Phone,12345,steam_ironing/men/shirt=1,,

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Order page quick bar test</title>
+<style>
+  body { margin:0; font:14px system-ui; } .shell { display:flex; height:100vh; }
+  aside { width:240px; background:#0c0a09; color:#e7e5e4; } aside a { display:block; padding:8px 12px; color:#d6d3d1; text-decoration:none; }
+  main { flex:1; overflow-y:auto; background:#f5f5f4; padding:16px; }
+  .portal-page { background:#fff; border:1px solid #e7e5e4; border-radius:12px; padding:16px; }
+</style></head>
+<body>
+<!-- The portal's order page shape: aside > nav#backoffice-sidebar-nav, and <main> with one page child that React replaces
+     on navigation. The page shows the order's status and balance the way the portal does (read from the same fake API). -->
+<div class="shell">
+  <aside><nav id="backoffice-sidebar-nav"><ul><li><a href="/store">Dashboard</a></li><li><a href="/store/orders">Orders</a></li></ul></nav></aside>
+  <main id="main"></main>
+</div>
+<script src="/test/fakeportal.js"></script>
+<script src="/extension/core.js"></script>
+<script src="/extension/tags.js"></script>
+<script src="/extension/i18n.js"></script>
+<script src="/extension/api.js"></script>
+<script src="/extension/panel.css.js"></script>
+<script src="/extension/panel.js"></script>
+<script src="/extension/portal.js"></script>
+<script src="/extension/orderbar.js"></script>
+<script>
+  const fake = MCQFakePortal.create({ seed: 1 });
+  const byChallan = (c, name) => [...fake.db.values()].find(o => o.challanNumber === c && (!name || o.customerDisplayName === name));
+  const ORD = { ready: byChallan('00418'), proc: byChallan('00431'), done: byChallan('00300'), full: byChallan('00455'), pend: byChallan('00440') };
+  window.__router = {
+    render() {
+      const main = document.getElementById('main'), page = document.createElement('div');
+      page.className = 'portal-page'; page.dataset.path = location.pathname;
+      const id = location.pathname.split('/').pop(), o = fake.db.get(id);
+      page.innerHTML = o ? `<h3 id="pStatus">${o.status}</h3><div id="pDue">${o.balanceInPaise}</div><div id="pName"></div>` : 'Orders list';
+      if (o) page.querySelector('#pName').textContent = o.customerDisplayName;
+      const old = main.querySelector('.portal-page'); if (old) main.replaceChild(page, old); else main.appendChild(page);
+    },
+    go(path) { history.pushState(null, '', path); this.render(); },
+  };
+  // ?shot=en|hi: no scenario, just the bar on a Ready order (for screenshots against the mock).
+  const SHOT = new URLSearchParams(location.search).get('shot');
+  document.addEventListener('click', e => {
+    const a = e.target.closest('#backoffice-sidebar-nav a[href]');
+    if (!a || e.defaultPrevented) return;
+    e.preventDefault(); window.__router.go(a.getAttribute('href'));
+  });
+  history.replaceState(null, '', '/store/orders/' + ORD.ready.id);
+  window.__router.render();
+
+  const listeners = [], mem = {};
+  const storage = {
+    get: async keys => Object.fromEntries(keys.filter(k => k in mem).map(k => [k, mem[k]])),
+    set: async v => { const ch = {}; for (const [k, x] of Object.entries(v)) { ch[k] = { oldValue: mem[k], newValue: x }; mem[k] = x; } listeners.forEach(f => f(ch)); },
+    onChanged: fn => listeners.push(fn),
+  };
+  let tail = Promise.resolve();
+  const lock = { run(fn) { const p = tail.then(fn, fn); tail = p.catch(() => {}); return p; } };
+  const api = MCQApi.create(fake.fetch), prints = [];
+  const printOnly = async (kind, ids) => { const r = await MCQTags.printOnly({ api, store: { storeName: 'Demo Store' },
+    printBills: async b => ({ via: 'raw', printer: 'Receipt_Q' }), printTags: async t => ({ via: 'html' }) }, kind, ids); prints.push({ kind, ids, r }); return r; };
+  let changed = 0;
+  const panel = MCQPanel.mount({ api, lock, storage, printBills: async () => ({ via: 'raw' }), printOnly, place: true, test: true });
+  const portal = MCQPortal.install({ host: panel.host, open: panel.open, title: panel.title, onLang: panel.onLang });
+  const bar = MCQOrderBar.install({ api, lock, storage, printOnly, onChanged: () => changed++, test: true });
+
+  /* ---------- Scenarios ---------- */
+  const failures = [], seen = {};
+  const fail = (what, info) => failures.push({ what, info });
+  const frame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+  const tick = ms => new Promise(r => setTimeout(r, ms));
+  const $ = id => bar.shadow.getElementById(id);
+  const visible = el => !!el && getComputedStyle(el).display !== 'none' && !el.closest('.hide');
+  const writes = () => fake.log.filter(l => /^(PATCH|POST) /.test(l));
+  const settle = async () => { for (let i = 0; i < 3; i++) { await frame(); await bar.idle(); } };
+  const click = (el, detail = 1) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail }));
+  const t = MCQI18N.en;
+  const rs = MCQCore.rs;
+  function placed(step) {
+    const main = document.getElementById('main'), kids = [...main.children].filter(c => c.id !== 'mcq-quick-root');
+    if (bar.host.parentElement !== main || kids[0] !== bar.host) fail(`${step}: bar is the first portal-area child of <main>`, kids.map(k => k.id || k.className));
+  }
+  // The bar's "Now: <status> · Due ₹x · name" must match the portal page (same order, same API).
+  function matches(step, o) {
+    const want = t.opInfo(t.st[o.status], rs(o.balanceInPaise)) + ' · ' + o.customerDisplayName;
+    if ($('opInfo').textContent !== want) fail(`${step}: info line matches the portal`, { got: $('opInfo').textContent, want });
+  }
+
+  (async () => {
+    if (SHOT) { if (SHOT === 'hi') await storage.set({ lang: 'hi' }); await panel.ready; await settle(); window.FUZZ_RESULT = { pass: true, shot: SHOT }; return; }
+    try {
+      await panel.ready; await settle();
+      // The tool page is the default only on /store; on an order page the portal page shows, with our bar on top.
+      if (portal.active()) fail('tool page not opened on an order page', 1);
+      placed('load'); matches('load', ORD.ready);
+      if (!visible(bar.host) || !visible($('qbar'))) fail('bar visible', 1);
+      seen.load = 1;
+
+      // Defaults: Ready for Delivery with a balance -> Delivered, full balance by UPI (as on the tool page).
+      const S = bar.S;
+      if (S.op.to !== 'deliv' || S.op.amt !== ORD.ready.balanceInPaise || S.op.pay !== 'upi') fail('defaults Delivered + full balance UPI', S.op);
+      if ($('opApply').textContent !== t.opApply) fail('Apply label', $('opApply').textContent);
+
+      // Apply asks first; a double click never skips the confirmation; editing drops it.
+      const w0 = writes().length;
+      click($('opApply'), 2); await settle();
+      if (S.confirming || writes().length !== w0) fail('a double click on Apply does nothing', { confirming: S.confirming });
+      click($('opApply')); await settle();
+      if (!S.confirming || writes().length !== w0) fail('first Apply only asks', { confirming: S.confirming, writes: writes().length - w0 });
+      if ($('opApply').textContent !== t.opConfirm || !$('opMsg').textContent.startsWith('Confirm: ')) fail('confirm text', [$('opApply').textContent, $('opMsg').textContent]);
+      click($('opApply'), 2); await settle();
+      if (writes().length !== w0) fail('a double click on Yes, apply does not write', writes().slice(w0));
+      // A partial cash payment instead: Cash, then type 50.
+      click($('opM').querySelector('[data-pay="cash"]')); await settle();
+      if (S.confirming) fail('changing the method drops the confirmation', 1);
+      $('opAmt').value = '50'; $('opAmt').dispatchEvent(new Event('input', { bubbles: true })); $('opAmt').dispatchEvent(new Event('change', { bubbles: true })); await settle();
+      if (S.op.amt !== 5000 || S.op.pay !== 'cash') fail('amount 50 cash', S.op);
+      $('opAmt').value = '99999'; $('opAmt').dispatchEvent(new Event('change', { bubbles: true })); await settle();
+      if (S.op.amt !== ORD.ready.balanceInPaise) fail('amount clamped to the balance', S.op.amt);
+      $('opAmt').value = '50'; $('opAmt').dispatchEvent(new Event('change', { bubbles: true })); await settle();
+      click($('opApply')); await settle(); click($('opApply')); await settle();
+      const w = writes().slice(w0);
+      if (w.length !== 2 || !/^PATCH \/orders\/.+\/status$/.test(w[0]) || !/^POST \/orders\/.+\/payments$/.test(w[1])) fail('status first, then one payment', w);
+      const o1 = fake.db.get(ORD.ready.id);
+      if (o1.status !== 'delivered' || o1.payments.filter(p => p.method === 'cash' && p.amountInPaise === 5000).length !== 1) fail('portal has Delivered + one ₹50 cash payment', { status: o1.status, pays: o1.payments });
+      if (!fake.keys.size) fail('payment sent with an Idempotency-Key', 1);
+      if (!/^✓ Done: /.test($('opMsg').textContent)) fail('done message', $('opMsg').textContent);
+      if (!changed) fail('tool page told to refresh after a change', changed);
+      matches('after apply (bar re-read the order)', o1);
+      if (visible($('opApply'))) fail('Apply hidden once the order is closed', 1);
+      seen.apply = w.length;
+
+      // Print bill / Print tag: no write, no state change, feedback shown.
+      const w1 = writes().length, snap = JSON.stringify([...fake.db.values()].map(o => [o.status, o.version, o.balanceInPaise, o.payments.length]));
+      click($('opBill')); await settle(); click($('opTag')); await settle();
+      if (writes().length !== w1 || JSON.stringify([...fake.db.values()].map(o => [o.status, o.version, o.balanceInPaise, o.payments.length])) !== snap) fail('print changed the portal', writes().slice(w1));
+      const [pb, pt] = prints.slice(-2);
+      if (!pb || pb.kind !== 'bill' || pb.ids.join() !== ORD.ready.id || pb.r.sent !== 1) fail('Print bill prints this order\'s bill', pb);
+      if (!pt || pt.kind !== 'tag' || pt.r.labels !== o1.clothTags.length) fail('Print tag prints one tag per piece', pt && pt.r);
+      if (!$('toast').classList.contains('on') || !/status not changed/.test($('toast').textContent)) fail('print feedback', $('toast').textContent);
+      seen.print = prints.length;
+
+      // A closed order still prints; nothing else to do.
+      window.__router.go('/store/orders/' + ORD.done.id); await tick(450); await settle();
+      placed('closed order'); matches('closed order', ORD.done);
+      if (visible($('opApply')) || !/nothing to update/.test($('opMsg').textContent)) fail('closed order: no Apply, says so', $('opMsg').textContent);
+      if ($('opBill').disabled || $('opTag').disabled) fail('closed order: print still available', 1);
+      seen.closed = 1;
+
+      // SPA navigation to another order: the bar follows; to the orders list: the bar goes away.
+      window.__router.go('/store/orders/' + ORD.proc.id); await tick(450); await settle();
+      placed('next order'); matches('next order', ORD.proc);
+      if (S.op.to !== 'ready' || S.op.amt !== 0 || S.op.pay !== 'unpaid') fail('processing defaults: Ready for pickup, Unpaid', S.op);
+      if ($('opTo').querySelector('[data-to="deliv"]').disabled) fail('processing -> delivered is allowed (two steps)', 1);
+      window.__router.go('/store/orders'); await tick(450); await settle();
+      if (bar.host.isConnected) fail('bar removed outside an order page', 1);
+      window.__router.go('/store/orders/' + ORD.full.id); await tick(450); await settle();
+      placed('back on an order'); matches('back on an order', ORD.full);
+
+      // React replaces main's content: the bar is put back on top, once.
+      document.getElementById('main').removeChild(bar.host); window.__router.render(); await settle();
+      placed('after a re-render');
+      if (document.querySelectorAll('#mcq-order-bar').length !== 1) fail('exactly one bar', document.querySelectorAll('#mcq-order-bar').length);
+
+      // The balance changes between confirm and apply (someone paid at the counter): nothing is paid, no retry offered.
+      click($('opApply')); await settle();
+      { const o = fake.db.get(ORD.full.id); o.payments.push({ id: 'pay-counter', amountInPaise: 1000, method: 'cash', status: 'paid', paidAt: '2026-12-02T10:00:00.000Z', createdAt: '2026-12-02T10:00:00.000Z' });
+        o.balanceInPaise -= 1000; o.paidInPaise += 1000; }
+      const w2 = writes().length;
+      click($('opApply')); await settle();
+      const w3 = writes().slice(w2);
+      if (w3.some(l => /payments$/.test(l))) fail('no payment after the balance changed', w3);
+      if (!/Balance changed/.test($('opMsg').textContent) || $('opRetry')) fail('balance-changed message, no retry', $('opMsg').textContent);
+      seen.balanceChanged = 1;
+
+      // Our tool page, opened from the sidebar on an order page, hides the bar with the portal page.
+      panel.host && document.querySelector('a[data-mcq-nav]').click(); await settle();
+      if (!portal.active() || visible(bar.host)) fail('tool page hides the bar', { active: portal.active(), bar: visible(bar.host) });
+      document.querySelector('#backoffice-sidebar-nav a[href="/store/orders"]:not([data-mcq-nav])').click(); await settle();
+
+      // Language follows the tool page setting.
+      await storage.set({ lang: 'hi' }); await settle();
+      if (bar.shadow.querySelector('[data-t="qbTitle"]').textContent !== MCQI18N.hi.qbTitle) fail('Hindi', bar.shadow.querySelector('[data-t="qbTitle"]').textContent);
+      await storage.set({ lang: 'en' }); await settle();
+      if (/NaN|undefined|\[object/.test(bar.shadow.textContent)) fail('NaN/undefined in the bar', bar.shadow.textContent.slice(0, 200));
+      const bad = fake.audit(); if (bad.length) fail('portal invariant broken', bad);
+    } catch (e) { fail('exception', String(e && e.stack || e)); }
+    window.FUZZ_RESULT = { pass: !failures.length, failures, coverage: seen };
+  })();
+</script>
+</body>
+</html>

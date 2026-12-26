@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+/* mcq: local CLI for agents. Registers the native host if needed, finds the helper through its discovery file and
+ * relays one command to the extension. Stable setup codes and exit codes (see EXIT). */
+'use strict';
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { parse, UsageError, USAGE } = require('./args.js');
+const { help } = require('./help.js');
+const Reg = require('../helper/register.js');
+const Print = require('../helper/print.js');
+const Input = require('./orders-input.js');
+const Orders = require('../extension/orders.js');
+
+// A bit longer than the helper's own limits (helper/host.js TIMEOUT_MS), so the helper's timeout reply arrives first.
+const CALL_TIMEOUT_MS = { apply: 140000, 'create-orders': 620000, 'orders-list': 140000, 'customers-list': 140000, 'leads-list': 140000, default: 40000 };
+
+const rs = p => '₹' + (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const EXIT = { ok: 0, error: 1, usage: 2, chrome_not_running: 10, extension_missing: 11, helper_not_registered: 12, not_signed_in: 13, agent_access_off: 14 };
+const MESSAGES = {
+  chrome_not_running: 'Chrome is not running. Open Chrome and the portal (https://www.mycleaners.store).',
+  extension_missing: `Chrome is running but the extension's helper is not connected. Load the extension (chrome://extensions > Developer mode > Load unpacked > ${Reg.extensionDir}), make sure it is enabled, then reload a portal tab. If the native host was just registered, reload the extension once.`,
+  helper_not_registered: 'Could not register the Chrome native host.',
+  not_signed_in: 'Signed out of the portal. Sign in at https://www.mycleaners.store.',
+  agent_access_off: 'Agent access is turned off in the Quick deliver & pay panel.',
+};
+
+class CliError extends Error { constructor(code, message, exit) { super(message); this.code = code; this.exit = exit == null ? (EXIT[code] ?? 1) : exit; } }
+
+// Is a Chrome/Chromium browser process running for this user? (only used to pick the right diagnosis)
+function chromeRunning() {
+  if (process.env.MCQ_ASSUME_CHROME) return process.env.MCQ_ASSUME_CHROME === 'running';   // tests
+  const names = process.platform === 'darwin' ? ['Google Chrome', 'Chromium'] : ['chrome', 'chromium', 'chromium-browser'];
+  for (const n of names) { try { execFileSync('pgrep', ['-x', '-U', String(process.getuid()), n], { stdio: 'ignore' }); return true; } catch { /* not found */ } }
+  return false;
+}
+const unreachable = detail => chromeRunning()
+  ? new CliError('extension_missing', MESSAGES.extension_missing + (detail ? ` (${detail})` : ''))
+  : new CliError('chrome_not_running', MESSAGES.chrome_not_running);
+
+function register() {
+  try { return Reg.ensure(); }
+  catch (e) { throw new CliError('helper_not_registered', `${MESSAGES.helper_not_registered} ${e.message}`); }
+}
+
+function readEndpoint() {
+  const file = path.join(Reg.dataDir(), 'endpoint.json');
+  let st;
+  try { st = fs.statSync(file); } catch { throw unreachable('no helper running'); }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new CliError('error', `${file} belongs to another user; refusing to use it`);
+  if ((st.mode & 0o077) !== 0) throw new CliError('error', `${file} is readable by others (mode ${(st.mode & 0o777).toString(8)}); refusing to use it`);
+  let ep; try { ep = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new CliError('error', `${file} is not valid JSON`); }
+  if (!Number.isInteger(ep.port) || typeof ep.token !== 'string') throw new CliError('error', `${file} is incomplete`);
+  return ep;
+}
+
+function request(ep, method, urlPath, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const data = body ? Buffer.from(JSON.stringify(body)) : null;
+    const req = http.request({ host: '127.0.0.1', port: ep.port, method, path: urlPath, timeout: timeoutMs,
+      headers: { Authorization: `Bearer ${ep.token}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) } }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => { try { resolve({ http: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } catch { reject(new CliError('bad_reply', 'Helper sent an unreadable reply', 1)); } });
+    });
+    req.on('timeout', () => req.destroy(new CliError('error', 'Helper did not answer in time')));
+    req.on('error', e => reject(e instanceof CliError ? e : unreachable('stale helper endpoint: ' + e.code)));
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+async function call(cmd, args) {
+  const ep = readEndpoint();
+  const r = await request(ep, 'POST', '/v1/call', { cmd, args }, CALL_TIMEOUT_MS[cmd] || CALL_TIMEOUT_MS.default);
+  if (r.http === 401) throw unreachable('helper rejected the token; stale endpoint file');
+  const b = r.body;
+  if (!b || typeof b.ok !== 'boolean') throw new CliError('error', 'Unexpected reply from the helper');
+  if (!b.ok) {
+    const code = b.error && b.error.code || 'error', msg = b.error && b.error.message || 'failed';
+    if (code === 'agent_access_off') throw new CliError('agent_access_off', MESSAGES.agent_access_off);
+    if (code === 'signed_out') throw new CliError('not_signed_in', MESSAGES.not_signed_in);
+    if (code === 'extension_gone') throw unreachable('Chrome closed the connection');
+    throw new CliError(code, msg, 1);
+  }
+  return b.data;
+}
+
+// `mcq status`: one stable code for the whole setup, most basic problem first.
+async function diagnose() {
+  let reg;
+  try { reg = register(); } catch (e) { return { code: 'helper_not_registered', registered: false, message: e.message, extensionDir: Reg.extensionDir }; }
+  const out = { code: 'ok', registered: true, registeredNow: reg.changed, extensionDir: Reg.extensionDir };
+  try {
+    const d = await call('status', {});
+    Object.assign(out, d);
+    if (!d.signedIn) { out.code = 'not_signed_in'; out.message = MESSAGES.not_signed_in; }
+  } catch (e) {
+    if (!(e instanceof CliError)) throw e;
+    out.code = e.code in EXIT ? e.code : 'error'; out.message = e.message;
+  }
+  return out;
+}
+
+/* ---------- Human output ---------- */
+const pad = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n); };
+function table(rows) {
+  const head = `${pad('CHALLAN', 8)} ${pad('ORDER', 13)} ${pad('STATUS', 18)} ${pad('CUSTOMER', 22)} ${pad('PHONE', 12)} ${'DUE'.padStart(11)}`;
+  return [head, ...rows.map(o => `${pad(o.challan, 8)} ${pad(o.code, 13)} ${pad(o.status, 18)} ${pad(o.customer, 22)} ${pad(o.phone, 12)} ${(o.balancePaise ? rs(o.balancePaise) : '-').padStart(11)}`)].join('\n');
+}
+function showPlan(p) {
+  const lines = [`Customer: ${p.customer} (${p.phone})`];
+  for (const i of p.items) lines.push(`  ${i.code}${i.challan ? ' #' + i.challan : ''}: ` + [i.toStatus ? [i.fromStatus, ...(i.steps && i.steps.length ? i.steps : [i.toStatus])].join(' -> ') : `status stays ${i.fromStatus}`,
+    i.amountPaise ? `collect ${rs(i.amountPaise)} of ${rs(i.balancePaise)} due${i.method ? ' by ' + i.method : ''}` : 'no payment'].join(', '));
+  if (p.collectPaise) lines.push(`Collect total: ${rs(p.collectPaise)} by ${p.method === 'mixed' ? 'upi + cash' : p.method}`);
+  return lines.join('\n');
+}
+const printedNote = d => d.printedVia === 'raw' ? `Final bill sent to the receipt printer${d.printer ? ` (${d.printer})` : ''}.`
+  : d.printedVia === 'html' ? `Final bill sent to the browser print dialog${d.printError ? ` (receipt printer: ${d.printError.message})` : ''}.`
+    : `Final bill not printed${d.printError ? `: ${d.printError.message}` : ''}.`;
+const tagNote = d => d.tagPrintedVia === 'queue' ? `${d.tags} cloth tag(s) sent to the label printer${d.tagPrinter ? ` (${d.tagPrinter})` : ''}.`
+  : `${d.tags} cloth tag(s) sent to the browser print dialog in the portal tab (55 x 55 mm; pick the label printer there).`;
+
+// `mcq config`: local settings for the helper's receipt printing (no Chrome needed).
+function config(set) {
+  const dir = Reg.dataDir();
+  let settings;
+  try { settings = Object.keys(set).length ? Print.writeConfig(dir, set) : Print.readConfig(dir); }
+  catch (e) { throw new CliError('error', e.message); }
+  let queues = null;
+  try { queues = execFileSync('lpstat', ['-e'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).split('\n').map(s => s.trim()).filter(Boolean); } catch { /* no CUPS */ }
+  return { file: Print.configFile(dir), settings, envPrinter: process.env.MCQ_PRINTER || null, envTagPrinter: process.env.MCQ_TAG_PRINTER || null, queues };
+}
+
+/* ---------- New orders ---------- */
+const lineText = l => `${l.item}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`} = ${rs(l.amountPaise)}`;
+const issue = e => `${e.code}: ${e.message}`;
+function ordersText(d) {
+  const out = [];
+  if (d.dryRun) out.push(`DRY RUN, nothing was created${d.store && d.store.storeCode ? ` (${d.store.storeCode})` : ''}.`);
+  const res = new Map((d.results || []).map(r => [r.row, r]));
+  for (const r of d.rows) {
+    const x = res.get(r.row);
+    const tag = x ? { created: 'CREATED', failed: 'FAILED', invalid: 'INVALID', not_run: 'NOT RUN' }[x.result] : r.status === 'ok' ? 'ok' : 'INVALID';
+    const who = r.customer ? `${r.customer.name} (${r.customer.phone}${r.customer.existing ? ', existing customer' : r.customer.existing === false ? ', new customer' : ''})` : '';
+    out.push(`[${tag}] row ${r.row} · challan ${r.challan || '-'} · ${who}${r.due ? ` · due ${r.due}` : ''}` + (x && x.orderCode ? ` · ${x.orderCode}` : ''));
+    for (const l of r.lines) out.push('    ' + lineText(l));
+    if (r.lines.length) out.push(`    subtotal ${rs(r.subtotalPaise)}, ${r.pieces} pcs` + (x && x.totalPaise != null && x.totalPaise !== r.subtotalPaise ? ` (portal total ${rs(x.totalPaise)})` : ''));
+    for (const e of r.errors) out.push('    ! ' + issue(e));
+    for (const w of r.warnings) out.push('    ~ ' + issue(w));
+    if (x && x.result === 'failed' && x.error) out.push('    ! ' + issue(x.error));
+  }
+  const t = d.totals;
+  out.push(`Total: ${t.valid} of ${t.rows} order(s) valid, ${t.pieces} pcs, ${rs(t.subtotalPaise)}` + (t.invalid ? `; ${t.invalid} with problems` : ''));
+  if (d.dryRun) out.push(t.invalid ? 'Fix the rows marked INVALID (or add --continue-on-error to skip them), then re-run with --confirm.' : 'Re-run with --confirm to create them.');
+  else if (d.refused) out.push('Nothing was created: some rows have problems. Fix them, or add --continue-on-error to create only the valid rows.');
+  else out.push(`Created ${d.created}, failed ${d.failed}.`);
+  return out.join('\n');
+}
+const ordersFailed = d => !!(d.totals.invalid || d.failed || d.refused);
+
+/* ---------- Lists (orders / customers / leads) ---------- */
+const day = iso => iso ? new Date(Date.parse(iso) + 5.5 * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : '-';   // IST
+function pageLine(d, noun) {
+  if (!d.total) return `No ${noun} match.`;
+  const from = (d.page - 1) * d.pageSize + 1, to = from + d.items.length - 1;
+  return `${d.total} ${noun}` + (d.items.length ? `, showing ${from}-${to}` : `, none on page ${d.page}`) + ` (page ${d.page}, ${d.pageSize} per page)` +
+    (d.hasMore ? `. More: --page ${d.nextPage}` : '.');
+}
+const listTables = {
+  'orders list': d => [`${pad('CREATED (IST)', 16)} ${pad('CHALLAN', 8)} ${pad('ORDER', 13)} ${pad('STATUS', 18)} ${pad('CUSTOMER', 20)} ${pad('PHONE', 11)} ${'TOTAL'.padStart(11)} ${'DUE'.padStart(11)}`,
+    ...d.items.map(o => `${pad(day(o.createdAt), 16)} ${pad(o.challan, 8)} ${pad(o.code, 13)} ${pad(o.status, 18)} ${pad(o.customer, 20)} ${pad(o.phone, 11)} ${rs(o.totalPaise).padStart(11)} ${(o.balancePaise ? rs(o.balancePaise) : '-').padStart(11)}`)],
+  'customers list': d => [`${pad('NAME', 26)} ${pad('PHONE', 11)} ${'ORDERS'.padStart(6)}  LAST ORDER (IST)`,
+    ...d.items.map(c => `${pad(c.name, 26)} ${pad(c.phone, 11)} ${String(c.orderCount == null ? '-' : c.orderCount).padStart(6)}  ${day(c.lastOrderAt)}`)],
+  'leads list': d => [`${pad('CREATED (IST)', 16)} ${pad('STATUS', 10)} ${pad('TYPE', 14)} ${pad('SOURCE', 14)} ${pad('NAME', 20)} ${pad('PHONE', 11)} PICKUP (IST)`,
+    ...d.items.map(l => `${pad(day(l.createdAt), 16)} ${pad(l.status, 10)} ${pad(l.type, 14)} ${pad(l.source, 14)} ${pad(l.name, 20)} ${pad(l.phone, 11)} ${l.scheduledPickupAt ? day(l.scheduledPickupAt) : '-'}`)],
+};
+const LIST_NOUN = { 'orders list': 'order(s)', 'customers list': 'customer(s)', 'leads list': 'lead(s)' };
+
+function human(cmd, d) {
+  if (listTables[cmd]) return [pageLine(d, LIST_NOUN[cmd]), ...(d.items.length ? listTables[cmd](d) : [])].join('\n');
+  switch (cmd) {
+    case 'items': return `${d.total} item(s). Use the key with --item KEY=QTY (per kg: KEY=KGkg:PIECES).\n` +
+      d.items.map(i => `${pad(i.key, 58)} ${pad(i.input === 'qty' ? 'per ' + i.unit : 'per kg + pcs', 13)} ${rs(i.pricePaise).padStart(10)}${i.supported ? '' : '  (not orderable via mcq)'}`).join('\n');
+    case 'new-order':
+    case 'import-orders': return ordersText(d);
+    case 'schema': return JSON.stringify(d, null, 2);
+    case 'status': {
+      const lines = [`status: ${d.code}`];
+      if (d.registeredNow) lines.push('Registered the Chrome native host just now (reload the extension once if it was already loaded).');
+      if (d.code !== 'ok') { lines.push(d.message); return lines.join('\n'); }
+      lines.push(`Helper: ok · Extension ${d.extension} · Agent access: on`);
+      lines.push(`Portal: signed in · ${d.store.storeName} (${d.store.storeCode})`);
+      lines.push(`Open orders: ${d.openTotal}` + (d.openTotal ? ' (' + Object.entries(d.open).map(([k, v]) => `${k} ${v}`).join(', ') + ')' : ''));
+      return lines.join('\n');
+    }
+    case 'uninstall': return d.removed.length ? 'Removed:\n' + d.removed.map(f => '  ' + f).join('\n') + '\nAlso remove the extension in chrome://extensions.' : 'Nothing to remove.';
+    case 'list': return `${d.total} open order(s)` + (d.orders.length < d.total ? `, showing ${d.orders.length}` : '') + '\n' + table(d.orders);
+    case 'find':
+      if (d.kind === 'none') return `Nothing open matches "${d.query}".`;
+      if (d.kind === 'many') return 'Several customers match; use an order code:\n' + table(d.orders);
+      return `Customer: ${d.customer.name} (${d.customer.phone}) · ${d.orders.length} open order(s)` + (d.matched.length ? ` · matched ${d.matched.join(', ')}` : '') + '\n' + table(d.orders)
+        + '\nAllowed targets: ' + d.orders.map(o => `${o.code}: ${o.allowed.join('/') || 'none'}`).join('; ');
+    case 'apply':
+      if (d.dryRun) return 'DRY RUN, nothing was changed. Re-run with --confirm to apply:\n' + showPlan(d.plan);
+      return [showPlan(d.plan), 'Results:', ...d.results.map(r => `  ${r.status === 'error' || r.pay === 'error' || r.pay === 'skipped' ? 'FAIL' : 'ok  '} ${r.code}: ` + [
+        r.status === 'ok' ? 'status changed' : r.status === 'error' ? 'status failed: ' + r.statusErr : '',
+        r.pay === 'ok' ? `paid ${rs(r.paidPaise)}${r.already ? ' (already recorded)' : ''}` + (r.balAfterPaise != null ? `, balance now ${rs(r.balAfterPaise)}` : '') : r.pay === 'error' || r.pay === 'skipped' ? 'payment failed: ' + r.payErr : '',
+      ].filter(Boolean).join('; ')), ...(d.printedVia || d.printError ? [printedNote(d)] : []), ...(d.receipt ? ['', d.receipt] : [])].join('\n');
+    case 'print': {
+      const out = [];
+      if (d.printed && d.printedVia) out.push(printedNote(d));
+      if (d.printed && d.tagPrintedVia) out.push(tagNote(d));
+      if (d.printed) out.push('Status and payments were not changed.');
+      if (d.receipt) out.push('', d.receipt);
+      if (d.tagText) out.push('', `Cloth tags (${d.tags}, 55 x 55 mm):`, d.tagText);
+      return out.join('\n').replace(/^\n/, '');
+    }
+    case 'config': {
+      const s = d.settings, lines = [`Config: ${d.file}`,
+        `  printer:    ${s.printer || '(not set: bills open the browser print dialog)'}${d.envPrinter ? `  [MCQ_PRINTER=${d.envPrinter} overrides it]` : ''}`,
+        `  tag-printer: ${s.tagPrinter || '(not set: cloth tags open the browser print dialog, as in the portal)'}${d.envTagPrinter ? `  [MCQ_TAG_PRINTER=${d.envTagPrinter} overrides it]` : ''}`,
+        `  brand:      ${s.brand || '(default) mycleaners.in'}`,
+        `  store-name: ${s.storeName || '(from the portal)'}`,
+        `  address:    ${s.address || '(none)'}`];
+      if (d.queues) lines.push(`Printer queues: ${d.queues.length ? d.queues.join(', ') : '(none found)'}`);
+      return lines.join('\n');
+    }
+  }
+  return JSON.stringify(d, null, 2);
+}
+
+// io lets tests capture output without touching process.stdout (the node test runner uses it).
+async function main(argv, io = { out: s => process.stdout.write(s), err: s => process.stderr.write(s) }) {
+  let p;
+  try { p = parse(argv); } catch (e) {
+    if (!(e instanceof UsageError)) throw e;
+    if (argv.includes('--json')) io.out(JSON.stringify({ ok: false, error: { code: 'usage', message: e.message } }) + '\n');
+    io.err(`mcq: ${e.message}\n${USAGE}\n`);
+    return 2;
+  }
+  if (p.help) { io.out(help(p.cmd, p.json) + '\n'); return 0; }
+  const show = (cmd, d) => io.out((p.json ? JSON.stringify(d, null, 2) : human(cmd, d)) + '\n');
+  try {
+    if (p.cmd === 'uninstall') { show('uninstall', Reg.unregister()); return 0; }
+    if (p.cmd === 'schema') { io.out(JSON.stringify(Orders.schema(p.args.kind), null, 2) + '\n'); return 0; }   // local, always JSON
+    if (p.cmd === 'status') { const d = await diagnose(); show('status', d); return EXIT[d.code] ?? 1; }
+    register();                                  // every command self-installs the native host (idempotent)
+    if (p.cmd === 'config') { show('config', config(p.args.set)); return 0; }
+    if (p.cmd === 'new-order' || p.cmd === 'import-orders') {
+      let rows;
+      try {
+        rows = p.cmd === 'new-order' ? (p.args.rows || [Input.rowFromFlags({ input: p.args.input })]) : Input.readOrdersFile(p.args.file, p.args.format);
+      } catch (e) { if (e instanceof Input.InputError) throw new CliError('bad_input', e.message, 2); throw e; }
+      const data = await call('create-orders', { rows, confirm: p.args.confirm, continueOnError: !!p.args.continueOnError });
+      show(p.cmd, data);
+      return ordersFailed(data) ? 1 : 0;
+    }
+    const data = await call(p.wire || p.cmd, p.args);
+    show(p.cmd, data);
+    return p.cmd === 'apply' && data.failed ? 1 : 0;
+  } catch (e) {
+    if (!(e instanceof CliError)) throw e;
+    if (p.json) io.out(JSON.stringify({ ok: false, error: { code: e.code, message: e.message } }) + '\n');
+    io.err(`mcq: ${e.message}\n`);
+    return e.exit;
+  }
+}
+
+if (require.main === module) main(process.argv.slice(2)).then(code => { process.exitCode = code; }, e => { process.stderr.write(`mcq: ${e.message}\n`); process.exitCode = 1; });
+module.exports = { main, readEndpoint, call, human, diagnose, EXIT };

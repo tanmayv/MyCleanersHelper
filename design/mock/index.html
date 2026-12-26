@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock: MyCleaners Quick deliver &amp; pay</title>
+<style>
+  :root { --brand:#1d4ed8; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --ok:#15803d; --warn:#b45309; --bg:#f8fafc; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", "Nirmala UI", "Noto Sans Devanagari", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  code { font-size:12px; }
+  .banner { background:#fef3c7; color:#78350f; padding:8px 16px; font-size:13px; border-bottom:1px solid #fde68a; }
+  /* Fake portal behind the panel */
+  .portal { display:flex; min-height:calc(100vh - 37px); }
+  .side { width:210px; background:#fff; border-right:1px solid var(--line); padding:16px; }
+  .side .logo { font-weight:700; color:var(--brand); margin-bottom:4px; }
+  .side .store { font-size:12px; color:var(--muted); margin-bottom:16px; }
+  .side a { display:block; padding:6px 8px; border-radius:6px; color:var(--ink); text-decoration:none; }
+  .side a.active { background:#eff6ff; color:var(--brand); }
+  .main { flex:1; padding:24px; }
+  .cards { display:grid; grid-template-columns:repeat(4, minmax(120px, 1fr)); gap:12px; margin-top:12px; opacity:.55; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card b { font-size:22px; display:block; }
+  .launcher { position:fixed; right:20px; bottom:20px; background:var(--brand); color:#fff; border:0; border-radius:999px; padding:12px 18px; font-weight:600; box-shadow:0 6px 18px rgba(29,78,216,.35); cursor:pointer; }
+  .launcher kbd { background:rgba(255,255,255,.2); border-radius:4px; padding:1px 5px; font-size:11px; margin-left:6px; }
+
+  /* Panel */
+  .panel { position:fixed; top:var(--bh,37px); right:0; bottom:0; width:50vw; min-width:420px; background:#fff; border-left:1px solid var(--line); box-shadow:-8px 0 24px rgba(15,23,42,.08);
+           display:flex; flex-direction:column; transform:translateX(100%); visibility:hidden; transition:transform .28s cubic-bezier(.2,.8,.2,1), visibility 0s linear .28s; }
+  .panel.open { transform:none; visibility:visible; transition:transform .28s cubic-bezier(.2,.8,.2,1); }
+  .ph { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; }
+  .ph h2 { margin:0; font-size:16px; flex:1; }
+  .ph .x { border:0; background:none; font-size:20px; cursor:pointer; color:var(--muted); }
+  .lang { display:inline-flex; border:1px solid var(--line); border-radius:999px; overflow:hidden; font-size:11px; }
+  .lang button { border:0; background:#fff; color:var(--muted); padding:3px 9px; cursor:pointer; font-weight:600; }
+  .lang button.on { background:#eef2ff; color:var(--brand); }
+  .pb { padding:16px; overflow:auto; flex:1; }
+  .pf { padding:12px 16px; border-top:1px solid var(--line); background:#fff; }
+  label.small { font-size:12px; color:var(--muted); display:block; margin-bottom:4px; }
+  .search { display:flex; gap:8px; }
+  input[type=text] { flex:1; padding:9px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:14px; }
+  .qwrap { position:relative; flex:1; display:flex; }
+  .qwrap input { flex:1; padding-right:34px; }
+  .qclear { position:absolute; right:6px; top:50%; transform:translateY(-50%); width:24px; height:24px; border-radius:50%; border:0; background:#e2e8f0; color:#475569; font-size:16px; line-height:24px; cursor:pointer; padding:0; }
+  .qclear:hover { background:#cbd5e1; }
+  .btn { padding:9px 14px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; cursor:pointer; font-weight:600; transition:transform .08s, background-color .15s, opacity .15s; }
+  .btn:active:not(:disabled) { transform:scale(.97); }
+  .btn.primary { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .btn.primary:disabled { background:#93c5fd; border-color:#93c5fd; cursor:not-allowed; }
+  .btn.full { width:100%; }
+  .hint { font-size:12px; color:var(--muted); margin-top:6px; }
+  .pill { display:inline-block; font-size:11px; padding:1px 7px; border-radius:999px; font-weight:600; white-space:nowrap; }
+  .pill.ready { background:#dcfce7; color:var(--ok); }
+  .pill.proc { background:#fef3c7; color:var(--warn); }
+  .pill.pend { background:#e2e8f0; color:#475569; }
+  .seg { display:flex; border:1px solid #cbd5e1; border-radius:8px; overflow:hidden; margin:6px 0 4px; }
+  .seg button { flex:1; padding:9px; border:0; background:#fff; font-weight:600; cursor:pointer; }
+  .seg button.on { background:var(--brand); color:#fff; }
+  .opt { display:flex; align-items:center; gap:8px; margin:10px 0 0; font-size:13px; }
+  .total { display:flex; justify-content:space-between; font-weight:700; font-size:15px; margin:10px 0; }
+  .confirm { border:1px solid #bfdbfe; background:#eff6ff; border-radius:10px; padding:12px; }
+  .confirm h3 { margin:0 0 8px; font-size:14px; }
+  .confirm ul { margin:6px 0 0 18px; padding:0; }
+  .result { padding:0; }
+  .result li { list-style:none; margin:4px 0; }
+  .ok { color:var(--ok); font-weight:600; }
+  .err { color:#b91c1c; font-weight:600; }
+  .receipt { font:12px/1.35 ui-monospace, Consolas, monospace; background:#fff; border:1px dashed #94a3b8; width:290px; padding:10px; margin:12px auto; white-space:pre; }
+  .tabs { display:flex; gap:6px; margin-bottom:14px; }
+  .tabs button { flex:1; padding:7px; border:1px solid var(--line); background:#fff; border-radius:7px; cursor:pointer; font-size:12px; }
+  .tabs button.on { border-color:var(--brand); color:var(--brand); font-weight:600; }
+  .hide { display:none !important; }
+
+  /* Agent access strip */
+  .access { display:flex; align-items:center; gap:8px; padding:8px 16px; font-size:12px; border-bottom:1px solid var(--line); background:#f8fafc; }
+  .access code, .activity code { font-size:11px; background:#e2e8f0; padding:0 4px; border-radius:4px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#16a34a; flex:none; }
+  .access.off .dot { background:#94a3b8; }
+  .linkbtn { margin-left:auto; border:0; background:none; color:var(--brand); font-weight:600; cursor:pointer; font-size:12px; white-space:nowrap; }
+  .switch { position:relative; width:34px; height:20px; flex:none; }
+  .switch input { opacity:0; width:0; height:0; }
+  .switch span { position:absolute; inset:0; background:#cbd5e1; border-radius:999px; transition:.15s; cursor:pointer; }
+  .switch span::before { content:''; position:absolute; width:16px; height:16px; left:2px; top:2px; background:#fff; border-radius:50%; transition:.15s; }
+  .switch input:checked + span { background:#16a34a; }
+  .switch input:checked + span::before { transform:translateX(14px); }
+  .activity { padding:8px 16px 10px; border-bottom:1px solid var(--line); font-size:12px; background:#f8fafc; }
+  .actrow { padding:3px 0; }
+
+  /* Open-orders list (empty search) */
+  .lhead { display:flex; align-items:baseline; justify-content:space-between; margin:16px 0 8px; }
+  .lhead b { font-size:13px; }
+  .plist { display:flex; flex-direction:column; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .prow { display:grid; grid-template-columns:auto 1fr auto auto; gap:12px; align-items:center; padding:9px 12px; border:0; border-bottom:1px solid var(--line); background:#fff; text-align:left; cursor:pointer; font:inherit; color:inherit; transition:background-color .12s; }
+  .prow:last-child { border-bottom:0; }
+  .prow:hover { background:#f8fafc; }
+  .prow .pch { font-weight:700; font-variant-numeric:tabular-nums; min-width:56px; }
+  .prow .pcu { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .prow .pcu small { color:var(--muted); margin-left:6px; font-variant-numeric:tabular-nums; }
+  .prow .pdue { font-variant-numeric:tabular-nums; font-size:13px; text-align:right; min-width:76px; }
+  .lempty { padding:24px; text-align:center; color:var(--muted); }
+
+  /* Customer header */
+  .cust { margin:16px 0 8px; padding:10px 12px; background:#f1f5f9; border-radius:8px; }
+  .cline { display:flex; align-items:center; gap:12px; }
+  .cavatar { width:38px; height:38px; border-radius:50%; background:var(--brand); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:14px; flex:none; }
+  #cName { font-size:16px; }
+  .cphone { font-size:14px; margin-top:2px; font-variant-numeric:tabular-nums; }
+  .ccount { margin-left:auto; font-size:12px; color:var(--muted); white-space:nowrap; }
+
+  /* Order cards: fixed layout, selection only changes colours (no reflow) */
+  .olist { display:flex; flex-direction:column; gap:8px; }
+  .ocard { display:grid; grid-template-columns:26px 1fr auto; column-gap:10px; row-gap:2px; align-items:center;
+           padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; cursor:pointer; user-select:none;
+           transition:background-color .12s, border-color .12s, box-shadow .12s; }
+  .ocard:hover { border-color:#93c5fd; }
+  .ocard.sel { background:#eff6ff; border-color:var(--brand); box-shadow:inset 0 0 0 1px var(--brand); }
+  .ocheck { grid-row:1 / span 3; width:20px; height:20px; border-radius:50%; border:2px solid #cbd5e1; display:flex; align-items:center; justify-content:center; transition:background-color .15s, border-color .15s; }
+  .ocheck svg { transform:scale(0); transition:transform .22s cubic-bezier(.3,1.6,.5,1); }
+  .ocard.sel .ocheck { background:var(--brand); border-color:var(--brand); }
+  .ocard.sel .ocheck svg { transform:scale(1); }
+  .ocode { font-weight:700; font-size:14px; }
+  .opill { justify-self:end; }
+  .oitems { grid-column:2; font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ometa { grid-column:3; justify-self:end; white-space:nowrap; font-size:12px; color:var(--muted); }
+  .ometa b { color:var(--ink); font-weight:600; }
+  .oset { grid-column:2; grid-row:3; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); margin-top:6px; }
+  .ocollect { grid-column:3; grid-row:3; margin-top:6px; justify-self:end; display:flex; align-items:center; gap:6px; font-size:12px; height:30px; white-space:nowrap; }
+  .ocollect input { width:96px; height:30px; padding:4px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; text-align:right; }
+  .ocollect input:read-only { background:#f1f5f9; color:#94a3b8; }
+  .onote { grid-column:2 / span 2; font-size:11px; height:14px; color:var(--warn); }
+  .mini { display:inline-flex; border:1px solid #cbd5e1; border-radius:7px; overflow:hidden; }
+  .mini button { border:0; background:#fff; padding:5px 10px; font-size:12px; font-weight:600; color:var(--muted); cursor:pointer; transition:background-color .15s, color .15s; }
+  .mini button + button { border-left:1px solid #cbd5e1; }
+  .ocard:not(.sel) .mini button.on { background:#f1f5f9; color:#475569; }
+  .ocard.sel .mini button.on { background:var(--brand); color:#fff; }
+  /* Single-order layout (the usual case): bigger, always selected */
+  .single .ocard { padding:16px; cursor:default; }
+  .single .ocard.sel { box-shadow:none; }
+  .single .ocode { font-size:17px; }
+  .single .oitems { white-space:normal; font-size:13px; }
+  .single .ocheck { visibility:hidden; width:0; border:0; }
+  .single .ocard { grid-template-columns:0 1fr auto; column-gap:0; }
+  .single .mini button { padding:8px 14px; font-size:13px; }
+  .single .ocollect input { width:120px; height:36px; font-size:15px; }
+  .single .multihint { display:none; }
+
+  /* Animations: transforms/opacity only, so nothing around them reflows */
+  @keyframes rise { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+  @keyframes fade { from { opacity:0; } to { opacity:1; } }
+  .fadein .cust, .fadein .ocard, .fadein .prow { animation:rise .3s ease both; animation-delay:var(--d,0ms); }
+  .stepin { animation:fade .22s ease both; }
+  .resin { animation:rise .3s ease both; animation-delay:var(--d,0ms); }
+  #rcptWrap:not(.hide) { animation:rise .35s ease both; animation-delay:var(--d,0ms); }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body>
+<div class="banner"><b>Mock only.</b> Made-up sample data, no real portal calls. Empty search lists all open orders; try challan <code>455</code> (one order, the usual case), phone <code>98260</code> (several orders) or <code>00000</code> (not found). <b>EN / हिं</b> in the panel header switches language and is remembered.</div>
+
+<div class="portal">
+  <nav class="side">
+    <div class="logo">MyCleaners</div>
+    <div class="store">Demo Store ·DEMO01</div>
+    <a class="active">Dashboard</a><a>New Order</a><a>Pickups &amp; Leads</a><a>Orders</a><a>Customers</a><a>Pricelist</a><a>Reports</a><a>Settings</a>
+  </nav>
+  <main class="main">
+    <h1 style="margin:0;font-size:22px">Dashboard</h1>
+    <div class="hint">(The real portal page stays as it is; the extension only adds the blue button and the side panel.)</div>
+    <div class="cards">
+      <div class="card">Pending Orders<b>27</b></div><div class="card">In Processing<b>10</b></div>
+      <div class="card">Ready for Delivery<b>49</b></div><div class="card">Orders Today<b>0</b></div>
+    </div>
+  </main>
+</div>
+
+<button class="launcher" id="launch">⚡ <span data-t="title"></span> <kbd>Alt+D</kbd></button>
+
+<aside class="panel" id="panel">
+  <div class="ph">
+    <h2>⚡ <span data-t="title"></span></h2>
+    <span class="lang" role="group" aria-label="Language"><button id="lEn" lang="en">EN</button><button id="lHi" lang="hi">हिं</button></span>
+    <button class="x" id="close" aria-label="Close">×</button>
+  </div>
+  <div class="access" id="access">
+    <span class="dot"></span>
+    <span><b data-t="agentAccess"></b> <span id="accState"></span> · <span data-t="agentWho"></span> <code>mcq</code></span>
+    <button class="linkbtn" id="accLog"></button>
+    <label class="switch" data-t-title="agentSwitch"><input type="checkbox" id="accOn" checked><span></span></label>
+  </div>
+  <div class="activity hide" id="activity">
+    <div class="actrow"><span class="ok">✓</span> 18:02 · <code>mcq status</code> · <span data-t="actRead"></span></div>
+    <div class="actrow"><span class="ok">✓</span> 18:05 · <code>mcq deliver-pay --order DEMO01-00377 --method cash --confirm</code> · ₹250.00 · local agent</div>
+    <div class="hint" data-t="actHint"></div>
+  </div>
+
+  <!-- STEP 1: search, list, pick -->
+  <div class="pb" id="stepPick">
+    <label class="small" for="q" data-t="searchLabel"></label>
+    <form class="search" id="qform" autocomplete="off">
+      <div class="qwrap">
+        <input type="text" id="q" autocomplete="off" inputmode="search">
+        <button type="button" class="qclear hide" id="qclear" aria-label="Clear">×</button>
+      </div>
+      <button class="btn" id="go" type="submit" data-t="find"></button>
+    </form>
+
+    <div id="empty">
+      <div class="lhead"><b id="lTitle"></b><span class="hint" id="lCount" style="margin:0"></span></div>
+      <div class="plist" id="plist"></div>
+    </div>
+
+    <div id="found" class="hide">
+      <div class="cust"><div class="cline"><span class="cavatar" id="cInit"></span><div><b id="cName"></b><div class="cphone">📞 <span id="cPhone"></span></div></div><span class="ccount" id="cCount"></span></div></div>
+      <div class="olist" id="rows"></div>
+      <div class="hint multihint" data-t="multiHint"></div>
+      <label class="small" style="margin-top:14px" data-t="payMethod"></label>
+      <div class="seg"><button id="mUpi" class="on">UPI</button><button id="mCash" data-t="cash"></button></div>
+      <label class="opt"><input type="checkbox" id="printAfter" checked> <span data-t="printAfter"></span></label>
+    </div>
+    <div id="notFound" class="hide hint" style="margin-top:14px;color:#b91c1c" data-t="notFound"></div>
+  </div>
+
+  <!-- STEP 2: confirm -->
+  <div class="pb hide" id="stepConfirm">
+    <div class="confirm">
+      <h3 data-t="confirmTitle"></h3>
+      <div id="cSummary"></div>
+      <ul id="cList"></ul>
+      <div class="total"><span data-t="collectNow"></span><span id="cTotal"></span></div>
+      <div class="hint" data-t="confirmHint"></div>
+    </div>
+  </div>
+
+  <!-- STEP 3: result -->
+  <div class="pb hide" id="stepDone">
+    <div class="tabs"><button class="on" id="tOk" data-t="tabOk"></button><button id="tErr" data-t="tabErr"></button></div>
+    <ul class="result" id="rList"></ul>
+    <div id="rcptWrap">
+      <div class="hint" style="text-align:center" data-t="rcptHint"></div>
+      <div class="receipt" id="rcpt"></div>
+    </div>
+  </div>
+
+  <div class="pf">
+    <button class="btn primary full" id="primary" disabled></button>
+    <div style="display:flex;gap:8px;margin-top:8px" id="secRow" class="hide">
+      <button class="btn" style="flex:1" id="back" data-t="back"></button>
+    </div>
+  </div>
+</aside>
+
+<script>
+/* ---------- Text (English / Hindi) ---------- */
+const I18N = {
+  en: {
+    title:'Quick deliver & pay', agentAccess:'Agent access', on:'on', off:'off', agentWho:'agents with a shell on this PC can use',
+    agentSwitch:'Allow agents on this PC to use the extension', activity:n => `Activity (${n})`, actRead:'read',
+    actHint:'Every call an agent makes is listed here. Turn the switch off to block agent access.',
+    searchLabel:'Challan no. or customer phone', placeholder:'e.g. 455 or 9826012345', find:'Find', clear:'Clear (Esc)',
+    allOpen:'All open orders', matching:'Matching orders', nOrders:n => `${n} order${n === 1 ? '' : 's'}`, noneOpen:'No open orders 🎉', noMatch:'Nothing matches yet. Press Find to search.',
+    openOrders:n => `${n} open order${n === 1 ? '' : 's'}`, notFound:'No customer or order found for that number.',
+    st:{ pend:'Pending', proc:'In Processing', ready:'Ready for Delivery' },
+    setTo:'Set to', to:{ ready:'Ready for pickup', deliv:'Delivered' }, collect:'Collect ₹', total:'Total', due:'Due',
+    statusSame:'Status stays the same', partial:x => `Partial payment · ${x} stays due`, noPay:x => `Delivered without payment · ${x} stays due`,
+    multiHint:'Tap an order to select it, then choose Ready for pickup or Delivered and how much to collect. Nothing is sent until you press Apply.',
+    payMethod:'Payment method', cash:'Cash', method:{ UPI:'UPI', Cash:'Cash' }, printAfter:'Print receipt after (80 mm)',
+    tapToSelect:'Tap orders to select', apply:(n, sum, m) => `Apply ${n} change${n > 1 ? 's' : ''}` + (sum ? ` · collect ${sum} by ${m}` : ''),
+    confirmTitle:'Please confirm', ordersPaidBy:(n, m) => `${n} order(s)` + (m ? ` · paid by <b>${m}</b>` : ''), collectNow:'Collect now',
+    confirmHint:'Status changes are applied first, then one payment per order of the amount shown (never more than its balance). The balance is re-checked just before paying, and each payment is recorded only once even if you click twice.',
+    chSet:x => `set to <b>${x}</b>`, chCollect:x => `collect <b>${x}</b>`, stillDue:x => `${x} still due`,
+    yesApply:'Yes, apply now', back:'Back', next:'Next customer', tabOk:'Normal result', tabErr:'If one fails',
+    recorded:(x, m) => `${x} ${m} recorded`, failPay:s => `${s ? s + ', but ' : ''}payment failed (portal error). Nothing charged twice.`, retry:'Retry payment',
+    rcptHint:'Receipt preview (80 mm). Sent to the printer automatically.',
+  },
+  hi: {
+    title:'तुरंत डिलीवरी और भुगतान', agentAccess:'एजेंट एक्सेस', on:'चालू', off:'बंद', agentWho:'इस PC पर शेल वाले एजेंट इस्तेमाल कर सकते हैं',
+    agentSwitch:'इस PC के एजेंटों को एक्सटेंशन इस्तेमाल करने दें', activity:n => `गतिविधि (${n})`, actRead:'सिर्फ़ पढ़ा',
+    actHint:'एजेंट की हर कार्रवाई यहाँ दिखती है। एजेंट एक्सेस रोकने के लिए स्विच बंद करें।',
+    searchLabel:'चालान नंबर या ग्राहक का फ़ोन', placeholder:'जैसे 455 या 9826012345', find:'खोजें', clear:'साफ़ करें (Esc)',
+    allOpen:'सभी खुले ऑर्डर', matching:'मिलते ऑर्डर', nOrders:n => `${n} ऑर्डर`, noneOpen:'कोई खुला ऑर्डर नहीं 🎉', noMatch:'अभी कुछ नहीं मिला। खोजने के लिए "खोजें" दबाएँ।',
+    openOrders:n => n === 1 ? "1 खुला ऑर्डर" : `${n} खुले ऑर्डर`, notFound:'इस नंबर से कोई ग्राहक या ऑर्डर नहीं मिला।',
+    st:{ pend:'लंबित', proc:'प्रोसेस में', ready:'डिलीवरी के लिए तैयार' },
+    setTo:'स्थिति', to:{ ready:'पिकअप के लिए तैयार', deliv:'डिलीवर किया' }, collect:'वसूली ₹', total:'कुल', due:'बाकी',
+    statusSame:'स्थिति वही रहेगी', partial:x => `आंशिक भुगतान · ${x} बाकी रहेगा`, noPay:x => `बिना भुगतान डिलीवर · ${x} बाकी रहेगा`,
+    multiHint:'ऑर्डर चुनने के लिए टैप करें, फिर "पिकअप के लिए तैयार" या "डिलीवर किया" और वसूली की रकम चुनें। "लागू करें" दबाने तक कुछ नहीं भेजा जाता।',
+    payMethod:'भुगतान का तरीका', cash:'नकद', method:{ UPI:'UPI', Cash:'नकद' }, printAfter:'बाद में रसीद प्रिंट करें (80 mm)',
+    tapToSelect:'ऑर्डर चुनने के लिए टैप करें', apply:(n, sum, m) => `${n} बदलाव लागू करें` + (sum ? ` · ${m} से ${sum} वसूलें` : ''),
+    confirmTitle:'कृपया पुष्टि करें', ordersPaidBy:(n, m) => `${n} ऑर्डर` + (m ? ` · भुगतान <b>${m}</b>` : ''), collectNow:'अभी वसूलें',
+    confirmHint:'पहले स्थिति बदली जाती है, फिर हर ऑर्डर पर दिखाई गई रकम का एक भुगतान (बाकी से ज़्यादा कभी नहीं)। भुगतान से ठीक पहले बाकी रकम फिर जाँची जाती है, और दो बार क्लिक करने पर भी भुगतान एक ही बार दर्ज होता है।',
+    chSet:x => `<b>${x}</b> करें`, chCollect:x => `<b>${x}</b> वसूलें`, stillDue:x => `${x} बाकी`,
+    yesApply:'हाँ, अभी लागू करें', back:'वापस', next:'अगला ग्राहक', tabOk:'सामान्य परिणाम', tabErr:'अगर एक विफल हो',
+    recorded:(x, m) => `${x} ${m} दर्ज`, failPay:s => `${s ? s + ', पर ' : ''}भुगतान विफल (पोर्टल त्रुटि)। दो बार कुछ नहीं लिया गया।`, retry:'फिर से भुगतान करें',
+    rcptHint:'रसीद का पूर्वावलोकन (80 mm)। अपने आप प्रिंटर पर भेजी गई।',
+  },
+};
+// The real extension keeps this in chrome.storage.local; the mock uses localStorage.
+let lang = (() => { try { return localStorage.getItem('mcq.lang') === 'hi' ? 'hi' : 'en'; } catch { return 'en'; } })();
+const T = () => I18N[lang];
+
+/* ---------- Sample data ---------- */
+const CUSTOMERS = [
+  { name:'Sample Customer A', phone:'98260 12345', orders:[
+    {code:'DEMO01-00412', challan:'412', status:'ready', total:540, bal:540, items:'2 Shirt (Wash & Iron), 1 Trouser'},
+    {code:'DEMO01-00418', challan:'418', status:'ready', total:320, bal:120, items:'1 Saree (Dry Clean)'},
+    {code:'DEMO01-00431', challan:'431', status:'proc',  total:260, bal:260, items:'1 Blanket'},
+    {code:'DEMO01-00440', challan:'440', status:'pend',  total:180, bal:180, items:'3 Shirt (Iron)'},
+  ]},
+  { name:'Sample Customer B', phone:'98270 67890', orders:[
+    {code:'DEMO01-00455', challan:'455', status:'ready', total:410, bal:410, items:'1 Suit 2pc (Dry Clean), 2 Shirt (Wash & Iron)'},
+  ]},
+  { name:'Sample Customer C', phone:'99770 24680', orders:[
+    {code:'DEMO01-00461', challan:'461', status:'proc', total:150, bal:0, items:'1 Kurta (Dry Clean)'},
+  ]},
+  { name:'Sample Customer D', phone:'94250 13579', orders:[
+    {code:'DEMO01-00466', challan:'466', status:'pend', total:720, bal:720, items:'1 Lehenga (Dry Clean)'},
+  ]},
+];
+const LABEL_CLASS = { ready:'ready', proc:'proc', pend:'pend' };
+
+const $ = id => document.getElementById(id);
+const esc = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rs = n => '₹' + n.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+let cust = null, method = 'UPI', step = 'pick', failDemo = false;
+let plan = null;                   // frozen snapshot of what Confirm/Apply will do
+const sel = new Map();             // order index -> { to: 'ready' | 'deliv', amt }  ('ready' = portal "Ready for Delivery")
+
+function openPanel() { $('panel').classList.add('open'); if (step === 'pick') $('q').focus(); }
+$('launch').onclick = openPanel;
+$('close').onclick = () => $('panel').classList.remove('open');
+document.addEventListener('keydown', e => { if (e.altKey && e.key.toLowerCase()==='d') { e.preventDefault(); openPanel(); } });
+
+/* ---------- Language ---------- */
+function applyLang() {
+  const t = T();
+  document.documentElement.lang = lang;
+  $('lEn').classList.toggle('on', lang === 'en'); $('lHi').classList.toggle('on', lang === 'hi');
+  document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t[el.dataset.t]; });
+  document.querySelectorAll('[data-t-title]').forEach(el => { el.title = t[el.dataset.tTitle]; });
+  $('q').placeholder = t.placeholder; $('qclear').title = t.clear;
+  $('accState').textContent = $('accOn').checked ? t.on : t.off;
+  $('accLog').textContent = t.activity(2);
+  // Re-render whatever is on screen in the new language, keeping state.
+  if (step === 'pick') { if (cust) { renderCustomer(); renderRows(); } else renderList(); update(); }
+  if (step === 'confirm') renderConfirm();
+  if (step === 'done') renderDone();
+  update();
+}
+function setLang(l) { lang = l; try { localStorage.setItem('mcq.lang', l); } catch {} applyLang(); }
+$('lEn').onclick = () => setLang('en'); $('lHi').onclick = () => setLang('hi');
+
+/* ---------- Search ---------- */
+// Exact match on challan or order code; phone matches by prefix (5+ digits). Returns { cust, order } or null.
+function lookup(raw) {
+  const k = raw.trim().toUpperCase().replace(/\s+/g, ''), digits = k.replace(/\D/g, '');
+  if (!k) return null;
+  for (const c of CUSTOMERS) for (const o of c.orders)
+    if (k === o.challan || k === o.code || (/^\d+$/.test(k) && k.replace(/^0+/, '') === o.challan)) return { cust: c, order: o.code };
+  if (/^\d{5,}$/.test(k)) { const c = CUSTOMERS.find(c => c.phone.replace(/\D/g, '').startsWith(digits)); if (c) return { cust: c, order: null }; }
+  return null;
+}
+// Open orders across all customers, newest first, optionally filtered by what's typed so far.
+function openOrders(filter) {
+  const f = (filter || '').trim().toLowerCase(), fd = f.replace(/\D/g, '');
+  const all = CUSTOMERS.flatMap(c => c.orders.map(o => ({ c, o })))
+    .sort((a, b) => b.o.code.localeCompare(a.o.code));
+  if (!f) return all;
+  return all.filter(({ c, o }) => o.code.toLowerCase().includes(f) || o.challan.includes(f) || c.name.toLowerCase().includes(f)
+    || (fd.length >= 3 && c.phone.replace(/\D/g, '').includes(fd)));
+}
+function renderList() {
+  const t = T(), filter = $('q').value, rows = openOrders(filter);
+  $('lTitle').textContent = filter.trim() ? t.matching : t.allOpen;
+  $('lCount').textContent = t.nOrders(rows.length);
+  $('plist').innerHTML = rows.length ? rows.map(({ c, o }, n) => `
+    <button type="button" class="prow" data-ch="${esc(o.challan)}" style="--d:${Math.min(n, 12) * 25}ms">
+      <span class="pch">${esc(o.challan)}</span>
+      <span class="pcu">${esc(c.name)}<small>${esc(c.phone)}</small></span>
+      <span class="pill ${LABEL_CLASS[o.status]}">${t.st[o.status]}</span>
+      <span class="pdue">${o.bal ? rs(o.bal) : '—'}</span>
+    </button>`).join('') : `<div class="lempty">${filter.trim() ? t.noMatch : t.noneOpen}</div>`;
+  $('plist').querySelectorAll('.prow').forEach(r => r.onclick = () => { $('q').value = r.dataset.ch; find(); });
+}
+function showList(animate) {
+  if (step !== 'pick') return;
+  cust = null; sel.clear(); $('rows').innerHTML = '';
+  $('found').classList.add('hide'); $('notFound').classList.add('hide'); $('empty').classList.remove('hide');
+  $('qclear').classList.toggle('hide', !$('q').value);
+  renderList();
+  if (animate) { $('empty').classList.remove('fadein'); void $('empty').offsetWidth; $('empty').classList.add('fadein'); }
+  update();
+}
+function resetSearch(focus) { if (step !== 'pick') return; $('q').value = ''; showList(true); if (focus) $('q').focus(); }
+function find(preselect) {
+  if (step !== 'pick') return;
+  const k = $('q').value.trim();
+  $('qclear').classList.toggle('hide', !$('q').value);
+  if (!k) { showList(true); return; }
+  const hit = lookup(k); cust = hit ? hit.cust : null; sel.clear();
+  $('empty').classList.add('hide');
+  $('found').classList.toggle('hide', !cust);
+  $('notFound').classList.toggle('hide', !!cust);
+  if (!cust) { $('rows').innerHTML = ''; update(); return; }
+  const n = cust.orders.length;
+  // Usual case: one challan. Pre-select the matched order, or the only order the customer has.
+  cust.orders.forEach((o,i) => { if (o.code === hit.order || n === 1 || (preselect||[]).includes(o.code)) sel.set(i, defaults(o)); });
+  $('found').classList.toggle('single', n === 1);
+  renderCustomer(); renderRows();
+  $('found').classList.remove('fadein'); void $('found').offsetWidth; $('found').classList.add('fadein');
+}
+function renderCustomer() {
+  $('cName').textContent = cust.name; $('cPhone').textContent = cust.phone; $('cCount').textContent = T().openOrders(cust.orders.length);
+  $('cInit').textContent = cust.name.split(' ').map(w => w[0]).slice(0, 2).join('');
+}
+// A form submit catches Enter from keyboards, barcode scanners and IMEs alike.
+$('qform').onsubmit = e => { e.preventDefault(); find(); };
+$('q').onkeydown = e => { if (e.key === 'Escape') resetSearch(true); };
+$('q').oninput = () => { if (step !== 'pick') return; showList(false); };   // typing filters the open-orders list; Find opens a customer
+$('qclear').onclick = () => resetSearch(true);
+
+/* ---------- Order cards ---------- */
+function defaults(o) { return o.status === 'ready' ? { to:'deliv', amt:o.bal } : { to:'ready', amt:0 }; }
+function renderRows() {
+  const t = T();
+  $('rows').innerHTML = cust.orders.map((o,i) => {
+    const d = sel.get(i) || defaults(o);
+    return `<div class="ocard" data-i="${i}" role="button" aria-pressed="false" style="--d:${i*45}ms">
+      <span class="ocheck"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M3 8.5l3 3 7-7" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="ocode">${esc(o.code)}</span>
+      <span class="opill pill ${LABEL_CLASS[o.status]}">${t.st[o.status]}</span>
+      <span class="oitems">${esc(o.items)}</span>
+      <span class="ometa">${t.total} <b>${rs(o.total)}</b> · ${t.due} <b>${rs(o.bal)}</b></span>
+      <span class="ocollect">${t.collect} <input type="number" class="amt" min="0" max="${o.bal}" step="0.01" value="${d.amt}" ${o.bal ? '' : 'disabled'} readonly></span>
+      <span class="oset">${t.setTo}
+        <span class="mini">${['ready','deliv'].map(x => `<button type="button" data-to="${x}" class="${d.to===x?'on':''}">${t.to[x]}</button>`).join('')}</span>
+      </span>
+      <span class="onote"></span>
+    </div>`; }).join('');
+  $('rows').querySelectorAll('.ocard').forEach(card => {
+    const i = +card.dataset.i, o = cust.orders[i], inp = card.querySelector('input.amt');
+    const current = () => ({ to: card.querySelector('.mini .on').dataset.to, amt: clamp(i, inp.value) });
+    card.onclick = e => {
+      if (e.target === inp || e.target.closest('.mini')) return;
+      if (cust.orders.length === 1 && sel.has(i)) return;            // the only order stays selected
+      if (sel.has(i)) sel.delete(i); else sel.set(i, current());
+      paint(card, i);
+    };
+    inp.onclick = e => { e.stopPropagation(); if (!sel.has(i)) { sel.set(i, current()); paint(card, i); inp.select(); } };
+    inp.oninput = () => { if (sel.has(i)) { sel.get(i).amt = clamp(i, inp.value); note(card, i); update(); } };
+    inp.onchange = () => { if (sel.has(i)) { const v = clamp(i, inp.value); sel.get(i).amt = v; inp.value = v; note(card, i); update(); } };
+    card.querySelectorAll('.mini button').forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      card.querySelectorAll('.mini button').forEach(x => x.classList.toggle('on', x === b));
+      if (!sel.has(i)) sel.set(i, current());
+      sel.get(i).to = b.dataset.to;
+      // Delivered defaults to collecting the full balance; Ready for pickup to nothing (an advance can still be typed).
+      if (b.dataset.to === 'deliv' && sel.get(i).amt === 0) { sel.get(i).amt = o.bal; inp.value = o.bal; }
+      paint(card, i);
+    });
+    paint(card, i);
+  });
+  update();
+}
+// Amount to collect: 0..balance, 2 decimals; anything unparsable or negative counts as 0.
+function clamp(i, raw) { const max = cust.orders[i].bal, v = Math.round(parseFloat(raw) * 100) / 100; return !(v >= 0) ? 0 : Math.min(v, max); }
+function note(card, i) {
+  const t = T(), o = cust.orders[i], s = sel.get(i), n = card.querySelector('.onote');
+  if (!s) { n.textContent = ''; return; }
+  const parts = [];
+  if (o.status === 'ready' && s.to === 'ready') parts.push(t.statusSame);
+  if (s.amt > 0 && s.amt < o.bal) parts.push(t.partial(rs(o.bal - s.amt)));
+  if (s.amt === 0 && s.to === 'deliv' && o.bal > 0) parts.push(t.noPay(rs(o.bal)));
+  n.textContent = parts.join(' · ');
+}
+function paint(card, i) {
+  const on = sel.has(i), inp = card.querySelector('input.amt');
+  card.classList.toggle('sel', on); card.setAttribute('aria-pressed', on); inp.readOnly = !on;
+  note(card, i); update();
+}
+function picked() { return cust ? [...sel.entries()].sort((a,b) => a[0]-b[0]).map(([i,s]) => ({...cust.orders[i], ...s}))
+  .filter(o => o.amt > 0 || o.to !== o.status) : []; }
+function setMethod(m) { if (step !== 'pick') return; method = m; $('mUpi').classList.toggle('on', m === 'UPI'); $('mCash').classList.toggle('on', m === 'Cash'); update(); }
+$('mUpi').onclick = () => setMethod('UPI'); $('mCash').onclick = () => setMethod('Cash');
+
+/* ---------- Steps ---------- */
+function show(s) {
+  step = s;
+  ['Pick','Confirm','Done'].forEach(x => { const el = $('step'+x), on = x.toLowerCase() === s;
+    el.classList.toggle('hide', !on); if (on) { el.classList.remove('stepin'); void el.offsetWidth; el.classList.add('stepin'); } });
+  $('secRow').classList.toggle('hide', s !== 'confirm');
+  update();
+}
+function update() {
+  const t = T(), p = picked(), sum = p.reduce((a,o) => a + o.amt, 0), b = $('primary');
+  if (step === 'pick') { b.disabled = !p.length; b.textContent = p.length ? t.apply(p.length, sum ? rs(sum) : '', t.method[method]) : t.tapToSelect; }
+  if (step === 'confirm') { b.disabled = false; b.textContent = t.yesApply; }
+  if (step === 'done') { b.disabled = false; b.textContent = t.next; }
+}
+function changes(o) { const t = T(), c = []; if (o.to !== o.status) c.push(t.chSet(t.to[o.to])); if (o.amt > 0) c.push(t.chCollect(rs(o.amt))); return c.join(', '); }
+function renderConfirm() {
+  if (!plan) return;
+  const t = T(), { cust: c, method: m, items } = plan, sum = items.reduce((a,o) => a + o.amt, 0);
+  $('cSummary').innerHTML = `<b>${esc(c.name)}</b> · ${esc(c.phone)}<br>` + t.ordersPaidBy(items.length, sum ? t.method[m] : '');
+  $('cList').innerHTML = items.map(o => `<li>${esc(o.code)}: ${changes(o)}${o.amt > 0 && o.amt < o.bal ? ` <span style="color:var(--warn)">(${t.stillDue(rs(o.bal - o.amt))})</span>` : ''}</li>`).join('');
+  $('cTotal').textContent = rs(sum);
+}
+$('primary').onclick = () => {
+  if (step === 'pick') {
+    const items = picked().map(o => ({...o}));
+    if (!items.length || !cust) return;
+    plan = { cust, method, print: $('printAfter').checked, items };
+    renderConfirm(); show('confirm');
+  } else if (step === 'confirm') { if (!plan) return show('pick'); renderDone(); show('done'); }
+  else { plan = null; failDemo = false; show('pick'); resetSearch(true); }
+};
+$('back').onclick = () => { plan = null; show('pick'); };
+function renderDone() {
+  if (!plan) return;
+  const t = T(), { cust: c, method: m, print, items: p } = plan, mm = t.method[m];
+  const now = new Date().toLocaleString('en-IN', {dateStyle:'medium', timeStyle:'short'});
+  const failed = (o,i) => failDemo && i === p.length - 1 && o.amt > 0;
+  $('tOk').classList.toggle('on', !failDemo); $('tErr').classList.toggle('on', failDemo);
+  $('rList').innerHTML = p.map((o,i) => `<li class="resin" style="--d:${120 + i*160}ms">` + (failed(o,i)
+    ? `<span class="err">✗ ${esc(o.code)}</span>: ${t.failPay(o.to !== o.status ? t.to[o.to] : '')} <button class="btn" style="padding:2px 8px">${t.retry}</button>`
+    : `<span class="ok">✓ ${esc(o.code)}</span>: ${[o.to !== o.status ? t.to[o.to] : '', o.amt > 0 ? t.recorded(rs(o.amt), mm) : ''].filter(Boolean).join(' · ')}${o.amt > 0 && o.amt < o.bal ? ` · <span style="color:var(--warn)">${t.stillDue(rs(o.bal - o.amt))}</span>` : ''}`) + '</li>').join('');
+  // Receipt stays in English: Devanagari printing on the thermal printer is not verified yet.
+  const paidRows = p.filter((o,i) => o.amt > 0 && !failed(o,i));
+  const lines = ['         DEMO STORE (DEMO01)', '         PAYMENT RECEIPT', '------------------------------------', now, 'Customer: ' + c.name, 'Phone:    ' + c.phone, '------------------------------------'];
+  let paid = 0;
+  paidRows.forEach(o => { paid += o.amt; lines.push(o.code.padEnd(24) + rs(o.amt).padStart(12)); lines.push('  ' + o.items.slice(0, 32)); });
+  const due = p.reduce((a,o,i) => a + (failed(o,i) ? o.bal : o.bal - o.amt), 0);   // still owed on every order touched
+  lines.push('------------------------------------', ('PAID (' + m + ')').padEnd(24) + rs(paid).padStart(12), 'Balance due'.padEnd(24) + rs(due).padStart(12), '------------------------------------', '      Thank you! Visit again.');
+  $('rcpt').textContent = lines.join('\n');
+  $('rcptWrap').classList.toggle('hide', !print || !paidRows.length);
+  $('rcptWrap').style.setProperty('--d', `${200 + p.length*160}ms`);
+}
+$('tOk').onclick = () => { if (step === 'done') { failDemo = false; renderDone(); } };
+$('tErr').onclick = () => { if (step === 'done') { failDemo = true; renderDone(); } };
+
+/* ---------- Agent access (programmatic, via local mcq CLI) ---------- */
+$('accOn').onchange = () => { $('access').classList.toggle('off', !$('accOn').checked); $('accState').textContent = $('accOn').checked ? T().on : T().off; };
+$('accLog').onclick = () => $('activity').classList.toggle('hide');
+
+const fitTop = () => document.documentElement.style.setProperty('--bh', document.querySelector('.banner').offsetHeight + 'px');
+fitTop(); addEventListener('resize', fitTop);
+applyLang(); openPanel(); show('pick'); showList(true);
+</script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fuzz: Quick deliver & pay mock</title>
+<style>
+  body { font:13px/1.4 system-ui, sans-serif; margin:0; display:flex; height:100vh; }
+  #log { width:40%; overflow:auto; padding:12px; border-right:1px solid #ddd; }
+  iframe { flex:1; border:0; }
+  .bad { color:#b91c1c; } .good { color:#15803d; } pre { white-space:pre-wrap; font-size:11px; background:#f8fafc; padding:6px; }
+</style></head>
+<body>
+<div id="log"><h2>Fuzz run</h2><div id="status">starting…</div><div id="out"></div></div>
+<iframe id="f" src=""></iframe>
+<script>
+// Random UI fuzzer: random actions + invariant checks after every step. ?seed=N&steps=N
+const P = new URLSearchParams(location.search);
+let seed = +(P.get('seed') || 1), STEPS = +(P.get('steps') || 3000);
+const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+const pick = a => a[Math.floor(rnd() * a.length)];
+const out = document.getElementById('out'), status = document.getElementById('status');
+const failures = new Map(); // invariant -> {count, example}
+let errors = [], trace = [], seen = {};
+
+const QUERIES = ['455','98260','98270','412','00412','DEMO01-00418','demo01-00431',' 440 ','9826012345','98260 12345','5','45','00000','abc','','   ','💥','<b>x</b>','4'.repeat(60),'DEMO01-','0','-1','4 5 5'];
+const AMOUNTS = ['0','1','100','119.999','120','121','540','1e9','-5','abc','','0.005','1.005','  60 ','NaN','Infinity','12,0'];
+
+function fail(name, detail) {
+  const f = failures.get(name) || { count:0, example:null };
+  f.count++; if (!f.example) f.example = { detail, trace: trace.slice(-8) }; failures.set(name, f);
+}
+
+function run() {
+  const W = document.getElementById('f').contentWindow, D = W.document, $ = id => D.getElementById(id);
+  W.addEventListener('error', e => errors.push(e.message));
+  const ev = (el, type) => el.dispatchEvent(new W.Event(type, { bubbles:true }));
+  const key = (el, k) => el.dispatchEvent(new W.KeyboardEvent('keydown', { key:k, bubbles:true }));
+  const visible = el => el && !el.closest('.hide') && el.offsetParent !== null;
+  const g = name => W.eval(name);  // read top-level let/const state of the mock
+  const money = t => { const m = (t||'').match(/₹([\d,]+\.\d\d)/); return m ? +m[1].replace(/,/g,'') : null; };
+
+  const actions = [
+    ['type query', () => { if (!visible($('q'))) return 'hidden'; const q = pick(QUERIES); $('q').value = q; ev($('q'),'input'); if (rnd() < .8) key($('q'),'Enter'); return q; }],
+    ['click Find', () => { if (visible($('go'))) $('go').click(); }],
+    ['click clear', () => { if (visible($('qclear'))) $('qclear').click(); }],
+    ['Escape', () => { if (visible($('q'))) key($('q'),'Escape'); }],
+    ['click card', () => {
+      const cards = [...D.querySelectorAll('.ocard')].filter(visible); if (!cards.length) return 'none';
+      const c = pick(cards), before = cards.map(x => [x.offsetTop, x.offsetHeight, x.offsetWidth].join());
+      const listBefore = $('rows').offsetHeight;
+      c.click();
+      const after = cards.map(x => [x.offsetTop, x.offsetHeight, x.offsetWidth].join());
+      if (before.join('|') !== after.join('|') || listBefore !== $('rows').offsetHeight) fail('layout shift on card click', { before, after });
+      return c.dataset.i;
+    }],
+    ['click status', () => { const b = [...D.querySelectorAll('.mini button')].filter(visible); if (b.length) { const x = pick(b); x.click(); return x.dataset.to; } }],
+    ['set amount', () => {
+      const ins = [...D.querySelectorAll('input.amt')].filter(visible); if (!ins.length) return;
+      const inp = pick(ins), v = pick(AMOUNTS); inp.click(); inp.value = v; ev(inp,'input'); if (rnd() < .7) ev(inp,'change'); return v;
+    }],
+    ['method', () => { const b = rnd() < .5 ? $('mUpi') : $('mCash'); if (visible(b)) b.click(); }],
+    ['toggle print', () => { if (visible($('printAfter'))) $('printAfter').click(); }],
+    ['primary', () => { if (!$('primary').disabled && visible($('primary'))) $('primary').click(); }],
+    ['back', () => { if (visible($('back'))) $('back').click(); }],
+    ['result tabs', () => { if (visible($('tErr'))) (rnd() < .5 ? $('tErr') : $('tOk')).click(); }],
+    ['access', () => (rnd() < .5 ? $('accOn') : $('accLog')).click()],
+    ['double-click primary', () => { if (!$('primary').disabled && visible($('primary'))) { $('primary').click(); $('primary').click(); } }],
+    ['list row', () => { const c = [...D.querySelectorAll('#plist .prow')].filter(visible); if (c.length) { const r = pick(c); r.click(); return r.dataset.ch; } }],
+    ['type partial', () => { if (!visible($('q'))) return; const q = pick(['4','45','Sample','c','9826','xyz','MYC','00']); $('q').value = q; ev($('q'),'input'); return q; }],
+    ['language', () => { const before = JSON.stringify([g('step'), [...g('sel')], g('plan') && g('plan').items.length, g('cust') && g('cust').name]);
+      (rnd() < .5 ? $('lEn') : $('lHi')).click();
+      const after = JSON.stringify([g('step'), [...g('sel')], g('plan') && g('plan').items.length, g('cust') && g('cust').name]);
+      if (before !== after) fail('language switch changed state', { before, after });
+      if (W.localStorage.getItem('mcq.lang') !== g('lang')) fail('language not remembered', g('lang')); return g('lang'); }],
+    ['random point', () => { const r = $('panel').getBoundingClientRect(); const el = D.elementFromPoint(r.left + rnd()*r.width, r.top + rnd()*r.height); if (el) el.click(); return el && el.tagName; }],
+    ['close/open', () => { $('close').click(); $('launch').click(); }],
+  ];
+
+  function check() {
+    const step = g('step'), sel = g('sel'), cust = g('cust'), picked = g('picked()');
+    seen[step] = (seen[step]||0) + 1; if (cust && cust.orders.length === 1) seen.single = (seen.single||0) + 1; if (g('failDemo') && step === 'done') seen.failTab = (seen.failTab||0) + 1; if (step==='pick' && !$('notFound').classList.contains('hide')) seen.notFound = (seen.notFound||0)+1;
+    const steps = ['stepPick','stepConfirm','stepDone'].filter(id => !$(id).classList.contains('hide'));
+    if (steps.length !== 1) fail('exactly one step visible', steps);
+    
+    for (const [i, s] of sel) {
+      const o = cust && cust.orders[i];
+      if (!o) { fail('selection points at missing order', i); continue; }
+      if (!(s.amt >= 0 && s.amt <= o.bal)) fail('amount outside 0..balance', { code:o.code, amt:s.amt, bal:o.bal });
+      if (Math.round(s.amt*100) !== s.amt*100 && Math.abs(Math.round(s.amt*100) - s.amt*100) > 1e-6) fail('amount has more than 2 decimals', s.amt);
+      if (!['ready','deliv'].includes(s.to)) fail('bad target status', s.to);
+    }
+    const sum = picked.reduce((a,o) => a + o.amt, 0), btn = $('primary');
+    if (step === 'pick') {
+      if (btn.disabled !== (picked.length === 0)) fail('Apply enabled state wrong', { disabled:btn.disabled, picked:picked.length });
+      const shown = money(btn.textContent); if (sum > 0 && Math.abs(shown - sum) > .001) fail('button total != sum of amounts', { shown, sum });
+      const q = $('q').value.trim();
+      const emptyOn = !$('empty').classList.contains('hide'), foundOn = !$('found').classList.contains('hide'), nfOn = !$('notFound').classList.contains('hide');
+      if ([emptyOn, foundOn, nfOn].filter(Boolean).length > 1) fail('empty/found/not-found overlap', { emptyOn, foundOn, nfOn });
+      if (!q && foundOn) fail('results shown for empty search', q);
+      if (!cust && !nfOn && !emptyOn) fail('nothing shown on pick step', q);
+      if (emptyOn) { const n = D.querySelectorAll('#plist .prow').length, want = g('openOrders')($('q').value).length;
+        if (n !== want) fail('list rows != open orders matching filter', { n, want, q: $('q').value }); }
+      if ($('qclear').classList.contains('hide') === !!$('q').value) fail('clear button visibility wrong', $('q').value);
+      [...D.querySelectorAll('.ocard')].filter(visible).forEach(c => { const i = +c.dataset.i, inp = c.querySelector('input.amt');
+        if (c.classList.contains('sel') !== sel.has(i)) fail('card highlight != selection', i);
+        if (inp.readOnly === sel.has(i)) fail('amount editable state wrong', i);
+        if (cust.orders.length === 1 && !sel.has(i)) fail('single order not selected', i); });
+    }
+    const plan = g('plan');
+    if (step !== 'pick' && !plan) fail('confirm/done without a frozen plan', step);
+    if (step === 'pick' && plan) fail('plan left over on pick step', plan.items.length);
+    if (step === 'confirm' && plan) { const ps = plan.items.reduce((a,o)=>a+o.amt,0), t = money($('cTotal').textContent);
+      if (Math.abs(t - ps) > .001) fail('confirm total != plan', { t, ps });
+      if ($('cList').children.length !== plan.items.length) fail('confirm list count wrong', plan.items.length); }
+    if (step === 'done' && plan) {
+      const txt = $('rcpt').textContent, m = txt.match(/PAID \((UPI|Cash)\)\s+₹([\d,]+\.\d\d)/);
+      const P2 = plan.items, fd = g('failDemo'), ok = P2.filter((o,i) => o.amt > 0 && !(fd && i === P2.length-1));
+      const exp = ok.reduce((a,o)=>a+o.amt,0);
+      if (!m || Math.abs(+m[2].replace(/,/g,'') - exp) > .001) fail('receipt PAID != successful payments', { receipt: m && m[2], exp });
+      if (m && m[1] !== plan.method) fail('receipt method wrong', m[1]);
+      if ($('rList').children.length !== P2.length) fail('result rows != changes', P2.length);
+      const rcptShown = !$('rcptWrap').classList.contains('hide'); if (rcptShown !== (plan.print && ok.length > 0)) fail('receipt shown when it should not be (or vice versa)', { rcptShown, print: plan.print, paid: ok.length });
+    }
+    if (/NaN|undefined|Infinity/.test(D.getElementById('panel').innerText)) fail('NaN/undefined/Infinity visible in panel', D.getElementById('panel').innerText.match(/.{0,30}(NaN|undefined|Infinity).{0,30}/)[0]);
+    if (errors.length) { fail('JS error', errors.slice()); errors = []; }
+  }
+
+  let n = 0;
+  (function loop() {
+    for (let k = 0; k < 1000 && n < STEPS; k++, n++) {
+      const [name, fn] = pick(actions);
+      let r; try { r = fn(); } catch (e) { fail('action threw', name + ': ' + e.message); }
+      trace.push(name + (r !== undefined ? ' → ' + r : ''));
+      try { check(); } catch (e) { fail('check threw', e.message); }
+    }
+    status.textContent = `step ${n} / ${STEPS} (seed ${P.get('seed') || 1})`;
+    if (n < STEPS) setTimeout(loop, 0); else report();
+  })();
+}
+function report() {
+  const rows = [...failures.entries()];
+  status.innerHTML += ' · coverage ' + JSON.stringify(seen); status.innerHTML += rows.length ? ` · <b class="bad">FAIL: ${rows.length} invariant(s) broken</b>` : ' · <b class="good">PASS: no invariant broken</b>';
+  out.innerHTML = rows.map(([k,v]) => `<h3 class="bad">${k} ×${v.count}</h3><pre>${JSON.stringify(v.example, null, 1).replace(/</g,'&lt;')}</pre>`).join('');
+  document.title = rows.length ? 'FUZZ FAIL' : 'FUZZ PASS';
+  window.FUZZ_RESULT = Object.fromEntries(rows.map(([k,v]) => [k, v.count]));
+}
+const F = document.getElementById('f'); F.onload = () => setTimeout(run, 400); F.src = P.get('page') || 'index.html';
+</script>
+</body></html>

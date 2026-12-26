@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Portal integration test</title>
+<style>
+  body { margin:0; font:14px system-ui; } .shell { display:flex; height:100vh; }
+  aside { width:240px; background:#0c0a09; color:#e7e5e4; } aside a { display:block; padding:8px 12px; color:#d6d3d1; text-decoration:none; }
+  aside a.ring-1 { background:#292524; color:#fff; } main { flex:1; overflow-y:auto; background:#f5f5f4; padding:16px; }
+</style></head>
+<body>
+<!-- Same shape as the portal's backoffice: aside > nav#backoffice-sidebar-nav > ul > li > a, and <main> with one page child.
+     A tiny router re-renders like React does: it replaces main's child and, now and then, the whole nav list. -->
+<div class="shell">
+  <aside><nav id="backoffice-sidebar-nav"><div id="navwrap"></div></nav></aside>
+  <div style="flex:1;display:flex;flex-direction:column"><main id="main"></main></div>
+</div>
+<script>
+  history.replaceState(null, '', '/store');
+  const LINKS = [['/store', 'Dashboard'], ['/store/new-order', 'New Order'], ['/store/orders', 'Orders'], ['/store/customers', 'Customers']];
+  const ON = 'group flex items-center gap-3 rounded-md px-3 py-2 text-sm bg-stone-800/45 text-stone-100 ring-1 ring-inset ring-stone-700/70';
+  const OFF = 'group flex items-center gap-3 rounded-md px-3 py-2 text-sm text-stone-300 hover:bg-stone-900/70';
+  let ul = null;
+  window.__router = {
+    renders: 0,
+    // Re-render like the portal: active link classes, and a fresh page node in <main>.
+    render(newList) {
+      this.renders++;
+      if (!ul || newList) {
+        const fresh = document.createElement('ul'); fresh.className = 'space-y-1';
+        // Collapsed (rev 14): the portal renders icon-only links (an icon span, no text), centred.
+      for (const [href, text] of LINKS) { const li = document.createElement('li'), a = document.createElement('a'); a.href = href;
+        a.innerHTML = '<span class="relative flex h-5 w-5" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg></span>' + (this.collapsed ? '' : `<span>${text}</span>`);
+        li.appendChild(a); fresh.appendChild(li); }
+        const w = document.getElementById('navwrap'); if (ul) w.replaceChild(fresh, ul); else w.appendChild(fresh); ul = fresh;
+      }
+      for (const a of ul.querySelectorAll('a:not([data-mcq-nav])')) a.className = a.getAttribute('href') === location.pathname ? ON : OFF;
+      const main = document.getElementById('main'), page = document.createElement('div');
+      page.className = 'mx-auto w-full portal-page'; page.dataset.path = location.pathname; page.textContent = 'Portal page ' + location.pathname;
+      const old = main.querySelector('.portal-page'); if (old) main.replaceChild(page, old); else main.appendChild(page);
+    },
+    go(path, newList) { history.pushState(null, '', path); this.render(newList); },
+  };
+  document.addEventListener('click', e => {
+    const a = e.target.closest('#backoffice-sidebar-nav a[href]');
+    if (!a || e.defaultPrevented) return;
+    e.preventDefault(); window.__router.go(a.getAttribute('href'));
+  });
+  window.__router.render();
+</script>
+<script src="/test/fakeportal.js"></script>
+<script src="/extension/core.js"></script>
+<script src="/extension/i18n.js"></script>
+<script src="/extension/api.js"></script>
+<script src="/extension/panel.css.js"></script>
+<script src="/extension/panel.js"></script>
+<script src="/extension/portal.js"></script>
+<script>
+  const listeners = [], mem = {};
+  const storage = {
+    get: async keys => Object.fromEntries(keys.filter(k => k in mem).map(k => [k, mem[k]])),
+    set: async v => { const ch = {}; for (const [k, x] of Object.entries(v)) { ch[k] = { oldValue: mem[k], newValue: x }; mem[k] = x; } listeners.forEach(f => f(ch)); },
+    onChanged: fn => listeners.push(fn),
+  };
+  const fake = MCQFakePortal.create({ seed: 1 });
+  let tail = Promise.resolve();
+  const lock = { run(fn) { const p = tail.then(fn, fn); tail = p.catch(() => {}); return p; } };
+  let opens = 0;
+  const panel = MCQPanel.mount({ api: MCQApi.create(fake.fetch), lock, storage, printBills: async () => ({ via: 'raw' }), place: true, test: true });
+  const portal = MCQPortal.install({ host: panel.host, open: () => { opens++; panel.open(); }, title: panel.title, onLang: panel.onLang });
+
+  /* ---------- Scenario ---------- */
+  const failures = [], seen = {};
+  const fail = (what, info) => failures.push({ what, info });
+  const frame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+  const tick = ms => new Promise(r => setTimeout(r, ms));
+  const items = () => [...document.querySelectorAll('#backoffice-sidebar-nav a[data-mcq-nav]')];
+  const visible = el => !!el && getComputedStyle(el).display !== 'none';
+  const portalPage = () => document.querySelector('main .portal-page');
+  function expect(step, wantOurs) {
+    seen[step] = 1;
+    const ours = visible(panel.host), theirs = visible(portalPage());
+    if (items().length !== 1) fail(`${step}: exactly one sidebar item`, items().length);
+    else if (items()[0].closest('li') !== items()[0].closest('ul').firstElementChild) fail(`${step}: our item is at the top`, 1);
+    if (panel.host.parentElement !== document.getElementById('main')) fail(`${step}: page lives in <main>`, panel.host.parentElement && panel.host.parentElement.tagName);
+    if (ours !== wantOurs || theirs === wantOurs) fail(`${step}: ${wantOurs ? 'our page shown, portal page hidden' : 'portal page shown, ours hidden'}`, { ours, theirs, path: location.pathname });
+    if (portal.active() !== wantOurs) fail(`${step}: active flag`, portal.active());
+    const a = items()[0]; if (a && /\bring-1\b/.test(a.className) !== wantOurs) fail(`${step}: our item highlighted only when open`, a.className);
+  }
+
+  (async () => {
+    try {
+      await panel.ready; await frame();
+      expect('dashboard load opens our page by default', true);
+      if (opens < 1) fail('page was not opened (orders not loaded)', opens);
+      // The sticky Apply bar must sit on main's bottom edge: no portal padding strip under it (user report, rev 9).
+      if (getComputedStyle(document.getElementById('main')).paddingBottom !== '0px') fail('main has no bottom padding while our page shows', getComputedStyle(document.getElementById('main')).paddingBottom);
+      if (!/Quick deliver/.test(items()[0].textContent)) fail('sidebar label', items()[0].textContent);
+
+      document.querySelector('#backoffice-sidebar-nav a[href="/store/orders"]').click(); await frame();
+      expect('portal Orders link shows the portal page', false);
+      if (location.pathname !== '/store/orders') fail('portal navigation happened', location.pathname);
+
+      items()[0].click(); await frame();
+      expect('our sidebar item opens our page', true);
+      if (location.pathname !== '/store/orders') fail('our item does not navigate the portal', location.pathname);
+
+      document.querySelector('#backoffice-sidebar-nav a[href="/store"]:not([data-mcq-nav])').click(); await frame(); await tick(450);
+      expect('portal Dashboard link shows the dashboard', false);
+
+      window.__router.go('/store/customers'); await tick(450);
+      expect('programmatic navigation elsewhere: portal page', false);
+      window.__router.go('/store'); await tick(450); await frame();
+      expect('navigation to /store without a sidebar click (e.g. after sign-in): default page', true);
+
+      window.__router.render(true); await frame(); await frame();
+      expect('nav list re-rendered: item re-added once', true);
+
+      document.getElementById('main').removeChild(panel.host); await frame(); await frame();
+      expect('page host removed by a re-render: put back', true);
+
+      panel.shadow.getElementById('lHi').click(); await frame();
+      if (!/तुरंत/.test(items()[0].textContent)) fail('sidebar label follows the language', items()[0].textContent);
+      panel.shadow.getElementById('lEn').click(); await frame();
+
+      for (const key of ['d', 'D', '∂']) document.dispatchEvent(new KeyboardEvent('keydown', { key, code: 'KeyD', altKey: true, bubbles: true }));
+      await frame();
+      expect('Alt+D does nothing', true);
+      if (panel.shadow.querySelector('.launcher, #launch, #close')) fail('no launcher or close button', 1);
+      if (getComputedStyle(panel.shadow.getElementById('panel')).position === 'fixed') fail('no overlay: the page is not position:fixed', 1);
+      if (/\bmcq\b|Alt\+D/.test(panel.shadow.textContent)) fail('no command text or shortcut hint', 1);
+
+      // Order age on rows (rev 9).
+      await panel.idle();
+      const rows = [...panel.shadow.querySelectorAll('#plist .prow')];
+      if (!rows.length) fail('rows rendered', 0);
+      for (const r of rows) {
+        const age = r.querySelector('.age'), o = panel.S.orders.find(x => x.code === r.dataset.code);
+        const a = MCQCore.orderAge(o.createdAt);
+        if (!age || age.textContent !== MCQI18N.en.age(a)) fail('row shows the order age', { code: o.code, got: age && age.textContent });
+        if (age && age.classList.contains('old') !== a.old) fail('age amber from 1 day', o.code);
+      }
+      seen['row ages'] = rows.length;
+
+      // Rev 13: a skeleton row has the exact geometry of a loaded row (same markup and classes).
+      const plist = panel.shadow.getElementById('plist'), realH = rows[0].getBoundingClientRect().height, realW = rows[0].getBoundingClientRect().width;
+      const saved = plist.innerHTML; plist.innerHTML = panel.skeletonRows();
+      const sk = plist.querySelector('.prow.skel').getBoundingClientRect();
+      // Same height as a loaded row; full list width (a real row is never narrower; in a very narrow list its fixed
+      // columns can exceed the width and are clipped, which does not move anything).
+      const listW = plist.clientWidth;
+      if (Math.abs(sk.height - realH) > 0.5) fail('skeleton row height != real row', { sk: sk.height, real: realH });
+      if (Math.abs(sk.width - listW) > 1 || realW < listW - 1) fail('rows do not fill the list width', { sk: sk.width, real: realW, list: listW });
+      if (!plist.querySelector('[role=status]')) fail('skeleton announces loading to screen readers', 1);
+      plist.innerHTML = saved; seen['skeleton geometry'] = Math.round(sk.height);
+
+      // Rev 12: no access strip on the page; the switch and Activity live in the ⚙ popover.
+      const sh = panel.shadow, pop = sh.getElementById('pop');
+      if (!pop.classList.contains('hide')) fail('settings popover closed by default', 1);
+      if (/Agent access|agents on this PC/.test(sh.getElementById('panel').innerText)) fail('agent access text on the page', 1);
+      sh.getElementById('gear').click(); await frame();
+      if (pop.classList.contains('hide') || !pop.contains(sh.getElementById('accOn'))) fail('gear opens the popover with the switch', 1);
+      document.querySelector('#backoffice-sidebar-nav ul').dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })); await frame();
+      if (!pop.classList.contains('hide')) fail('a click outside closes the popover', 1);
+      seen['settings menu'] = 1;
+
+      // Rev 14: no emoji in the title or sidebar; an SVG line icon (currentColor); collapsed sidebar = icon only.
+      const our = () => items()[0];
+      if (/⚡/.test(our().textContent + sh.querySelector('.ph h2').textContent)) fail('no ⚡ emoji in the sidebar or title', 1);
+      const svg = our().querySelector('svg');
+      if (!svg || svg.getAttribute('stroke') !== 'currentColor' || svg.getAttribute('stroke-width') !== '2') fail('sidebar icon is an SVG line icon in currentColor', svg && svg.outerHTML.slice(0, 120));
+      if (!sh.querySelector('.ph h2 svg')) fail('title uses the SVG icon', 1);
+      if (our().querySelector('.mcq-label').hidden) fail('expanded sidebar shows the label', 1);
+      window.__router.collapsed = true; window.__router.render(true); await frame(); await frame();
+      const lab = our().querySelector('.mcq-label');
+      if (!lab.hidden || getComputedStyle(lab).display !== 'none') fail('collapsed sidebar hides our label', { hidden: lab.hidden });
+      if (our().title !== our().getAttribute('aria-label') || !/Quick deliver/.test(our().title)) fail('collapsed item keeps its name as tooltip / accessible name', our().title);
+      if (our().getBoundingClientRect().height > 60) fail('collapsed item is one line high', our().getBoundingClientRect().height);
+      window.__router.collapsed = false; window.__router.render(true); await frame(); await frame();
+      if (our().querySelector('.mcq-label').hidden || our().title) fail('expanding again shows the label', our().title);
+      seen['collapsed sidebar'] = 1;
+    } catch (e) { fail('exception', String(e && e.stack || e)); }
+    window.FUZZ_RESULT = { pass: !failures.length, failures, coverage: seen };
+  })();
+</script>
+</body>
+</html>

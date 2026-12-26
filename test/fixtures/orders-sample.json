@@ -1,0 +1,19 @@
+[
+  {
+    "challan": "MCQTEST-01",
+    "name": "Sample Customer",
+    "phone": "9800000001",
+    "items": [
+      { "item": "steam_ironing/men/shirt", "qty": 3 },
+      { "item": "laundry/laundry/wash-and-fold", "kg": 2.5, "pieces": 12 }
+    ],
+    "notes": "fold shirts"
+  },
+  {
+    "challan": "MCQTEST-02",
+    "name": "Second Sample",
+    "phone": "+91 98000 00002",
+    "items": [{ "item": "dry_cleaning/men/shirt", "qty": 1 }],
+    "due": "2026-12-31"
+  }
+]

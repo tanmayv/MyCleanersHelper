@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Real panel on a fake portal</title>
+<style>body{margin:0;font:14px system-ui;background:#f8fafc} .fake{padding:24px;color:#64748b}</style></head>
+<body>
+<div class="fake">Fake portal page. The real extension panel is mounted below against an in-memory /api/v1 (sample data only).
+  <code>?seed=N&amp;faults=0.2</code></div>
+<script src="../fakeportal.js"></script>
+<script src="../../extension/core.js"></script>
+<script src="../../extension/tags.js"></script>
+<script src="../../extension/i18n.js"></script>
+<script src="../../extension/api.js"></script>
+<script src="../../extension/panel.css.js"></script>
+<script src="../../extension/panel.js"></script>
+<script>
+  const P = new URLSearchParams(location.search), rate = +(P.get('faults') || 0);
+  const faults = { payFail: rate / 2, payLost: rate / 2, payRace: rate / 4, statusFail: rate / 4 };
+  window.__fake = MCQFakePortal.create({ seed: +(P.get('seed') || 1), faults });
+  // chrome.storage.local stand-in, persisted in localStorage so a reload keeps the language.
+  const KEY = 'mcq.storage', listeners = [];
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } };
+  const storage = {
+    get: async keys => { const all = load(); return Object.fromEntries(keys.filter(k => k in all).map(k => [k, all[k]])); },
+    set: async v => { const all = load(), ch = {}; for (const [k, x] of Object.entries(v)) { ch[k] = { oldValue: all[k], newValue: x }; all[k] = x; } localStorage.setItem(KEY, JSON.stringify(all)); listeners.forEach(f => f(ch)); },
+    onChanged: fn => listeners.push(fn),
+    peek: () => load(),
+  };
+  let tail = Promise.resolve();
+  const lock = { run(fn) { const p = tail.then(fn, fn); tail = p.catch(() => {}); return p; } };
+  window.__printed = [];
+  window.__storage = storage;
+  const api = MCQApi.create(window.__fake.fetch);
+  const printBills = async bills => { window.__printed.push(bills); return { via: 'raw', printer: 'stub' }; };
+  // Print only (bill / tag): the real orchestration with stub printers; every call is recorded for the invariants.
+  window.__printOnly = [];
+  const printTags = async tags => ({ via: 'html' });
+  const printOnly = async (kind, ids) => { const r = await MCQTags.printOnly({ api, printBills: async b => ({ via: 'raw', printer: 'stub' }), printTags, store: { storeName: 'Demo Store' } }, kind, ids);
+    window.__printOnly.push({ kind, ids: ids.slice(), r }); return r; };
+  window.__panel = MCQPanel.mount({ api, lock, storage, printBills, printOnly, test: true });
+  window.__panel.ready.then(() => window.__panel.open());
+</script>
+</body>
+</html>

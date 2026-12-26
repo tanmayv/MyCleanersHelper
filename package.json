@@ -1,0 +1,16 @@
+{
+  "name": "mycleaners-helper",
+  "version": "1.0.0",
+  "description": "Quick deliver & pay for the MyCleaners store portal: a Chrome extension panel plus the `mcq` CLI for local agents.",
+  "license": "UNLICENSED",
+  "private": true,
+  "bin": { "mcq": "cli/mcq.js" },
+  "files": ["cli/", "extension/", "helper/", "README.md"],
+  "engines": { "node": ">=18" },
+  "os": ["darwin", "linux"],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "fuzz": "node test/fuzz/run.mjs"
+  },
+  "repository": { "type": "git", "url": "git+ssh://git@github.com/tanmayv/MyCleanersHelper.git" }
+}

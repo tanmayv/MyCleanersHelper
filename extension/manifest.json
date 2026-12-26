@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "MyCleaners Quick deliver & pay",
+  "short_name": "MCQ",
+  "version": "1.0.0",
+  "description": "Mark MyCleaners orders Ready/Delivered and record payments in one step, using your signed-in portal session.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2EDMgYlz2M0a7xA0wYnzl5oBIsczN4qcMHtu8BrhRK0vRlPZS+HqigyI7tP05tzMrScWEgYgQkIZmxx5wVslihNt7hSzReA77V++CbEXzSATRhG9aBk0DqGkaoq8I+zBXG9Wl1+yUl9rGPafAP1AGeFyZ7RfnKP77IYo4y50eUo8ZV2YqgP5ndBAjMOdNwrf4tj/hf66HhCUX4bkK0H4pSqMAazfDYkFtsR72vMtdsqfhByuv50k+y/ys91gqa1RJ68SmF2bm9j8enmrdk9KmcrNwqfs1HfAft1LwOuVDIgKwm4IfJMNivErIWK5YZOtXHJAQQOQc2lqnuwpjvukJwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "nativeMessaging", "scripting"],
+  "host_permissions": ["https://www.mycleaners.store/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.mycleaners.store/*"],
+      "js": ["core.js", "tags.js", "i18n.js", "api.js", "panel.css.js", "panel.js", "portal.js", "orderbar.js", "orders.js", "lists.js", "agent.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
