@@ -20,7 +20,7 @@ function bundle(entry) {
     const file = path.join(ROOT, id);
     let src = fs.readFileSync(file, 'utf8');
     if (id.endsWith('.json')) { mods.set(id, `module.exports = ${JSON.stringify(JSON.parse(src))};`); return; }
-    src = src.replace(/^#!.*\n/, '\n');
+    src = src.replace(/^#![^\n]*\n/, '\n');   // not /^#!.*\n/: '.' stops at '\r' in a CRLF checkout
     mods.set(id, src);
     for (const m of src.matchAll(REQ)) visit(path.posix.join(path.posix.dirname(id), m[2]));
   };

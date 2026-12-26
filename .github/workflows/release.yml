@@ -101,7 +101,8 @@ jobs:
       - name: npm install -g the tgz, then mcq status
         run: |
           set -uo pipefail
-          npm install -g dist/mycleaners-helper-*.tgz --prefix "$RUNNER_TEMP/npm-global"
+          # ./ matters: npm reads dist/x.tgz as a GitHub user/repo shorthand
+          npm install -g ./dist/mycleaners-helper-*.tgz --prefix "$RUNNER_TEMP/npm-global"
           export PATH="$RUNNER_TEMP/npm-global/bin:$PATH"
           command -v mcq
           export MCQ_DATA_DIR="$RUNNER_TEMP/mcq-data" MCQ_CHROME_USER_DATA_DIR="$RUNNER_TEMP/chrome" MCQ_ASSUME_CHROME=stopped

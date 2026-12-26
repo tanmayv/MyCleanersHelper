@@ -1,0 +1,2 @@
+# LF everywhere, also in Windows checkouts (CI builds mcq.exe on windows-latest; golden fixtures compare bytes).
+* text=auto eol=lf
