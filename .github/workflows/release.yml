@@ -106,7 +106,7 @@ jobs:
           export PATH="$RUNNER_TEMP/npm-global/bin:$PATH"
           command -v mcq
           export MCQ_DATA_DIR="$RUNNER_TEMP/mcq-data" MCQ_CHROME_USER_DATA_DIR="$RUNNER_TEMP/chrome" MCQ_ASSUME_CHROME=stopped
-          mcq status --json; code=$?
+          code=0; mcq status --json || code=$?   # Actions runs bash with -e; exit 10 is the expected answer here
           test "$code" -eq 10 || { echo "::error::expected chrome_not_running (10), got $code"; exit 1; }
           test -f "$MCQ_CHROME_USER_DATA_DIR/NativeMessagingHosts/com.mycleaners.quick.json"
           mcq uninstall
