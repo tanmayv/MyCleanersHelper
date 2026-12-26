@@ -93,8 +93,12 @@ const realSys = {
   exists(f) { return fs.existsSync(f); },
   unlink(f) { try { fs.unlinkSync(f); return true; } catch { return false; } },
   // A running exe cannot delete itself on Windows: a hidden cmd waits for this process to exit, then removes the folder.
+  // The command line is passed verbatim: Node's default quoting (\" for MSVCRT) is not what cmd.exe parses. /s strips
+  // the outer quotes. It retries for ~30 s in case the exe or a scanner still holds a handle.
   removeDirLater(dir) {
-    const child = spawn('cmd.exe', ['/d', '/c', `ping -n 3 127.0.0.1 >nul & rmdir /s /q "${dir}"`], { detached: true, stdio: 'ignore', windowsHide: true });
+    const q = `"${dir}"`;
+    const script = `ping -n 3 127.0.0.1 >nul & for /l %i in (1,1,15) do @(if exist ${q} (rmdir /s /q ${q} 2>nul & ping -n 2 127.0.0.1 >nul))`;
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${script}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
     child.unref();
   },
   removeDir(dir) { fs.rmSync(dir, { recursive: true, force: true }); },
