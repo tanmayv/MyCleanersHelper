@@ -18,9 +18,11 @@ const CALL_TIMEOUT_MS = { apply: 140000, 'create-orders': 620000, 'orders-list':
 
 const rs = p => '₹' + (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const EXIT = { ok: 0, error: 1, usage: 2, chrome_not_running: 10, extension_missing: 11, helper_not_registered: 12, not_signed_in: 13, agent_access_off: 14 };
+// From npm the extension is the package's extension/ folder; mcq.exe has none, the user unzipped the release zip.
+const EXT_FOLDER = Reg.isSea() ? 'the folder you unzipped from the MyCleanersHelper-extension zip' : Reg.extensionDir;
 const MESSAGES = {
   chrome_not_running: 'Chrome is not running. Open Chrome and the portal (https://www.mycleaners.store).',
-  extension_missing: `Chrome is running but the extension's helper is not connected. Load the extension (chrome://extensions > Developer mode > Load unpacked > ${Reg.extensionDir}), make sure it is enabled, then reload a portal tab. If the native host was just registered, reload the extension once.`,
+  extension_missing: `Chrome is running but the extension's helper is not connected. Load the extension (chrome://extensions > Developer mode > Load unpacked > ${EXT_FOLDER}), make sure it is enabled, then reload a portal tab. If the native host was just registered, reload the extension once.`,
   helper_not_registered: 'Could not register the Chrome native host.',
   not_signed_in: 'Signed out of the portal. Sign in at https://www.mycleaners.store.',
   agent_access_off: 'Agent access is turned off in the Quick deliver & pay panel.',
@@ -31,6 +33,13 @@ class CliError extends Error { constructor(code, message, exit) { super(message)
 // Is a Chrome/Chromium browser process running for this user? (only used to pick the right diagnosis)
 function chromeRunning() {
   if (process.env.MCQ_ASSUME_CHROME) return process.env.MCQ_ASSUME_CHROME === 'running';   // tests
+  if (process.platform === 'win32') {
+    for (const exe of ['chrome.exe', 'chromium.exe']) {
+      try { if (execFileSync('tasklist.exe', ['/FI', `IMAGENAME eq ${exe}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).toLowerCase().includes(`"${exe}"`)) return true; }
+      catch { /* tasklist unavailable */ }
+    }
+    return false;
+  }
   const names = process.platform === 'darwin' ? ['Google Chrome', 'Chromium'] : ['chrome', 'chromium', 'chromium-browser'];
   for (const n of names) { try { execFileSync('pgrep', ['-x', '-U', String(process.getuid()), n], { stdio: 'ignore' }); return true; } catch { /* not found */ } }
   return false;
@@ -49,7 +58,8 @@ function readEndpoint() {
   let st;
   try { st = fs.statSync(file); } catch { throw unreachable('no helper running'); }
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new CliError('error', `${file} belongs to another user; refusing to use it`);
-  if ((st.mode & 0o077) !== 0) throw new CliError('error', `${file} is readable by others (mode ${(st.mode & 0o777).toString(8)}); refusing to use it`);
+  // Windows has no mode bits; the file lives in the user's own %LOCALAPPDATA%, which only that user can read.
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) throw new CliError('error', `${file} is readable by others (mode ${(st.mode & 0o777).toString(8)}); refusing to use it`);
   let ep; try { ep = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new CliError('error', `${file} is not valid JSON`); }
   if (!Number.isInteger(ep.port) || typeof ep.token !== 'string') throw new CliError('error', `${file} is incomplete`);
   return ep;
@@ -91,7 +101,8 @@ async function call(cmd, args) {
 async function diagnose() {
   let reg;
   try { reg = register(); } catch (e) { return { code: 'helper_not_registered', registered: false, message: e.message, extensionDir: Reg.extensionDir }; }
-  const out = { code: 'ok', registered: true, registeredNow: reg.changed, extensionDir: Reg.extensionDir };
+  const out = { code: 'ok', registered: true, registeredNow: reg.changed, extensionDir: Reg.isSea() ? null : Reg.extensionDir,
+    ...(reg.steps && reg.steps.length ? { installSteps: reg.steps } : {}) };
   try {
     const d = await call('status', {});
     Object.assign(out, d);
@@ -188,6 +199,7 @@ function human(cmd, d) {
     case 'schema': return JSON.stringify(d, null, 2);
     case 'status': {
       const lines = [`status: ${d.code}`];
+      for (const s of d.installSteps || []) lines.push('Setup: ' + s);
       if (d.registeredNow) lines.push('Registered the Chrome native host just now (reload the extension once if it was already loaded).');
       if (d.code !== 'ok') { lines.push(d.message); return lines.join('\n'); }
       lines.push(`Helper: ok · Extension ${d.extension} · Agent access: on`);
@@ -195,7 +207,8 @@ function human(cmd, d) {
       lines.push(`Open orders: ${d.openTotal}` + (d.openTotal ? ' (' + Object.entries(d.open).map(([k, v]) => `${k} ${v}`).join(', ') + ')' : ''));
       return lines.join('\n');
     }
-    case 'uninstall': return d.removed.length ? 'Removed:\n' + d.removed.map(f => '  ' + f).join('\n') + '\nAlso remove the extension in chrome://extensions.' : 'Nothing to remove.';
+    case 'uninstall': return d.removed.length ? 'Removed:\n' + d.removed.map(f => '  ' + f).join('\n') + '\nAlso remove the extension in chrome://extensions.'
+      + (process.platform === 'win32' ? ' Open a new terminal: this one still has the old PATH.' : '') : 'Nothing to remove.';
     case 'list': return `${d.total} open order(s)` + (d.orders.length < d.total ? `, showing ${d.orders.length}` : '') + '\n' + table(d.orders);
     case 'find':
       if (d.kind === 'none') return `Nothing open matches "${d.query}".`;
@@ -232,7 +245,19 @@ function human(cmd, d) {
 }
 
 // io lets tests capture output without touching process.stdout (the node test runner uses it).
+// mcq.exe started with no arguments (double-clicked in Explorer): install, then say what to do next.
+function firstRun(io) {
+  let r;
+  try { r = register(); } catch (e) { io.err(`mcq: ${e.message}\n`); return EXIT[e.code] ?? 1; }
+  const lines = r.changed ? ['MyCleaners Helper is set up for this Windows user:', ...r.steps.map(s => '  - ' + s)] : ['MyCleaners Helper is already set up for this Windows user.'];
+  lines.push('', 'Next:', '  1. Load the extension in Chrome (chrome://extensions > Developer mode > Load unpacked > the unzipped extension folder).',
+    '  2. Open a NEW terminal and run:  mcq status', '', `mcq is in ${r.wrapper}. Remove everything with:  mcq uninstall`);
+  io.out(lines.join('\n') + '\n');
+  return 0;
+}
+
 async function main(argv, io = { out: s => process.stdout.write(s), err: s => process.stderr.write(s) }) {
+  if (!argv.length && process.platform === 'win32' && Reg.isSea()) return firstRun(io);
   let p;
   try { p = parse(argv); } catch (e) {
     if (!(e instanceof UsageError)) throw e;
@@ -268,5 +293,17 @@ async function main(argv, io = { out: s => process.stdout.write(s), err: s => pr
   }
 }
 
-if (require.main === module) main(process.argv.slice(2)).then(code => { process.exitCode = code; }, e => { process.stderr.write(`mcq: ${e.message}\n`); process.exitCode = 1; });
-module.exports = { main, readEndpoint, call, human, diagnose, EXIT };
+/* Process entry, for `node cli/mcq.js` and for mcq.exe (scripts/build-exe.js). Chrome starts a native host with the
+ * calling extension's origin as an argument (plus --parent-window=N on Windows): then run the helper, not the CLI. */
+function run(argv = process.argv.slice(2)) {
+  if (argv.some(a => a.startsWith('chrome-extension://'))) return require('../helper/host.js').run();
+  const doubleClicked = !argv.length && process.platform === 'win32' && Reg.isSea() && process.stdin.isTTY;
+  main(argv).then(code => {
+    process.exitCode = code;
+    if (!doubleClicked) return;
+    process.stdout.write('\nPress Enter to close this window.');   // Explorer closes the console as soon as we exit
+    process.stdin.resume(); process.stdin.once('data', () => process.exit(code));
+  }, e => { process.stderr.write(`mcq: ${e.message}\n`); process.exitCode = 1; });
+}
+if (require.main === module) run();
+module.exports = { main, run, readEndpoint, call, human, diagnose, EXIT };

@@ -11,8 +11,17 @@ const HOST_NAME = 'com.mycleaners.quick';
 const EXTENSION_ID = 'lplikmongifhhekaaddbbpdlbmhemonk';     // fixed by the "key" in extension/manifest.json
 const ROOT = path.resolve(__dirname, '..');
 
-const dataDir = () => process.env.MCQ_DATA_DIR || (process.platform === 'darwin'
-  ? path.join(os.homedir(), 'Library', 'Application Support', 'MyCleanersQuick') : path.join(os.homedir(), '.config', 'MyCleanersQuick'));
+const isWin = () => process.platform === 'win32';
+const isSea = () => { try { return require('node:sea').isSea(); } catch { return false; } };
+// On Windows only the single-file mcq.exe installs itself; `node cli/mcq.js` there must not copy node.exe as mcq.exe.
+const winInstall = () => {
+  if (!isSea()) throw Object.assign(new Error('on Windows, use mcq.exe from the GitHub release'), { code: 'helper_not_registered' });
+  return require('./winstall.js');
+};
+// Windows keeps everything (mcq.exe, host manifest, endpoint, config) in %LOCALAPPDATA%\MyCleanersHelper (helper/winstall.js).
+const defaultDataDir = () => isWin() ? require('./winstall.js').installDir()
+  : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support', 'MyCleanersQuick') : path.join(os.homedir(), '.config', 'MyCleanersQuick');
+const dataDir = () => process.env.MCQ_DATA_DIR || defaultDataDir();
 
 const BROWSER_DIRS = {
   darwin: { chrome: ['Library', 'Application Support', 'Google', 'Chrome'], chromium: ['Library', 'Application Support', 'Chromium'] },
@@ -31,12 +40,15 @@ function hostDirs(which) {
 const sq = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // Chrome starts the host with a minimal PATH, so the wrapper names node and host.js by absolute path.
 const wrapperPath = () => path.join(dataDir(), 'host', 'mcq-host');
-const wrapperText = () => `#!/bin/sh\nexec ${sq(process.execPath)} ${sq(path.join(ROOT, 'helper', 'host.js'))} "$@"\n`;
+// A single-file build (scripts/build-exe.js) is its own host: it runs the helper when Chrome passes the extension origin.
+const wrapperText = () => isSea() ? `#!/bin/sh\nexec ${sq(process.execPath)} "$@"\n`
+  : `#!/bin/sh\nexec ${sq(process.execPath)} ${sq(path.join(ROOT, 'helper', 'host.js'))} "$@"\n`;
 const manifestText = () => JSON.stringify({ name: HOST_NAME, description: 'MyCleaners Quick local helper', path: wrapperPath(), type: 'stdio',
   allowed_origins: [`chrome-extension://${EXTENSION_ID}/`] }, null, 2) + '\n';
 const read = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 
 function check(which) {
+  if (isWin()) { const st = winInstall().check(); return { registered: st.installed, files: [st.manifest], wrapper: st.exe }; }
   const files = hostDirs(which).map(d => path.join(d, HOST_NAME + '.json'));
   const okManifests = files.every(f => read(f) === manifestText());
   let okWrapper = read(wrapperPath()) === wrapperText();
@@ -45,6 +57,7 @@ function check(which) {
 }
 
 function ensure(which) {
+  if (isWin()) { const r = winInstall().ensure(); return { registered: true, changed: r.changed, steps: r.steps, files: [r.manifest], wrapper: r.exe }; }
   const st = check(which);
   if (st.registered) return { ...st, changed: false };
   const dir = dataDir();
@@ -64,6 +77,7 @@ function ensure(which) {
 
 // Remove from every known browser (and a custom profile dir if set), plus the wrapper and a stale discovery file.
 function unregister() {
+  if (isWin()) return winInstall().uninstall();
   const removed = [];
   const dirs = new Set(hostDirs('both'));
   for (const d of dirs) { const f = path.join(d, HOST_NAME + '.json'); if (fs.existsSync(f)) { fs.unlinkSync(f); removed.push(f); } }
@@ -72,4 +86,4 @@ function unregister() {
   return { removed };
 }
 
-module.exports = { HOST_NAME, EXTENSION_ID, ROOT, dataDir, hostDirs, check, ensure, unregister, extensionDir: path.join(ROOT, 'extension') };
+module.exports = { HOST_NAME, EXTENSION_ID, ROOT, dataDir, defaultDataDir, hostDirs, check, ensure, unregister, isSea, extensionDir: path.join(ROOT, 'extension') };

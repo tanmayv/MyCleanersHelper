@@ -4,24 +4,93 @@ A Chrome extension for the MyCleaners store portal (`https://www.mycleaners.stor
 
 - Uses **your signed-in portal session**. It stores no password, cookie or token.
 - Customer data never leaves the computer. There is no server.
-- Plain JavaScript, no build step, no runtime dependencies (Node 18+ for `mcq`).
+- Plain JavaScript, no build step, no runtime dependencies (Node 18+ for `mcq` from npm; the Windows `mcq.exe` needs nothing).
 
-## Install
+## Setup
+
+Everything comes from the [latest release](https://github.com/tanmayv/MyCleanersHelper/releases/latest):
+
+| File | What it is |
+|---|---|
+| `MyCleanersHelper-extension-vX.Y.Z.zip` | the Chrome extension |
+| `mcq.exe` | Windows: the `mcq` command and the extension's local helper, one file |
+| `mycleaners-helper-X.Y.Z.tgz` | macOS / Linux: the same as an npm package |
+| `SHA256SUMS` | checksums of the files above (`shasum -a 256 -c --ignore-missing SHA256SUMS`, or `Get-FileHash mcq.exe` on Windows) |
+
+The extension alone is enough for the panel. `mcq` is only needed for agents (and, on macOS/Linux, for printing bills straight to a receipt printer).
+
+### 1. Install the extension
+
+1. Download `MyCleanersHelper-extension-vX.Y.Z.zip` and unzip it into a folder that stays put (for example `Documents\MyCleanersHelper-extension`). Chrome loads the extension from that folder every time it starts, so do not delete it.
+2. Open `chrome://extensions` in Chrome.
+3. Switch on **Developer mode** (top right).
+4. Click **Load unpacked** and pick the unzipped folder: the one that has `manifest.json` in it.
+5. **MyCleaners Quick deliver & pay** appears in the list. Make sure it is enabled.
+
+Chrome shows a "developer mode extensions" notice for unpacked extensions. That is expected. The extension id is always `lplikmongifhhekaaddbbpdlbmhemonk` (fixed by the public key in `manifest.json`), so `mcq` finds it on any computer.
+
+**Updating**: unzip the new release over the same folder (replace the files), then click the reload arrow on the extension's card in `chrome://extensions` and reload the portal tab.
+
+### 2. Sign in
+
+Open `https://www.mycleaners.store` and sign in as usual. The extension uses that signed-in session: it never asks for or stores a password, cookie or token. When the portal signs you out, sign in again; nothing else is needed.
+
+### 3. The Quick deliver & pay page
+
+**Quick deliver & pay** (a lightning-bolt icon in the portal's own icon style) is the first item in the portal's own sidebar, and it is the page that opens when the store dashboard loads. Every portal page (including **Dashboard**) stays one click away in the sidebar. There is no floating button, overlay or keyboard shortcut. See [Using the panel](#using-the-panel).
+
+### 4. ⚙ Agent access
+
+The **⚙** button in the panel's header opens a small menu with the **Agent access** switch. It is **on** after install: agents on this computer can use `mcq`, and every call they make is listed in **Activity** in plain words. Turn it off to refuse all agent calls (`mcq` then exits with `agent_access_off`, 14). The switch only affects `mcq`; the panel always works.
+
+### 5. Printers
+
+- **Bills and cloth tags work without any setup**: they open in the browser print dialog, where you pick the receipt printer or the label printer (55 × 55 mm labels), as with the portal's own printing.
+- **macOS / Linux**: `mcq config --printer <queue>` sends bills straight to the receipt printer as RAW ESC/POS, and `mcq config --tag-printer <queue>` sends cloth tags through the label printer's driver, both without a dialog. `lpstat -e` lists the queue names. See [Receipt printer](#receipt-printer) and [Cloth tags](#cloth-tags).
+- **Windows**: use the browser print dialog (the default). Direct printing uses CUPS `lp`, which Windows does not have.
+
+### 6. `mcq` (for agents)
+
+**Windows**: download `mcq.exe` and run it once: double-click it, or run it from a terminal. Windows SmartScreen may warn about an unknown publisher (the file is not code-signed): **More info** > **Run anyway**. On its first run it sets itself up for your Windows user, with no admin rights:
+
+- copies itself to `%LOCALAPPDATA%\MyCleanersHelper\mcq.exe`,
+- adds that folder to your user `PATH`,
+- registers the extension's local helper with Chrome (`HKCU\Software\Google\Chrome\NativeMessagingHosts\com.mycleaners.quick`).
+
+Later runs check and change nothing. Running a newer `mcq.exe` from the download folder replaces the installed copy (close Chrome first if it says the file is in use). Open a **new** terminal (the old one keeps the old `PATH`) and run `mcq status`. `mcq uninstall` removes all of it again: the registry key, the `PATH` entry and the folder.
+
+**macOS / Linux** (Node 18 or newer):
 
 ```sh
-npm install -g github:tanmayv/MyCleanersHelper   # puts `mcq` on your PATH
-mcq status                                       # registers the Chrome helper and shows what is missing
+npm install -g https://github.com/tanmayv/MyCleanersHelper/releases/download/vX.Y.Z/mycleaners-helper-X.Y.Z.tgz
+# or the latest code:  npm install -g github:tanmayv/MyCleanersHelper
+mcq status
 ```
 
-Then load the extension once:
+There is no separate install step: every `mcq` command registers the Chrome native-messaging host if it is missing and does nothing if it is already there. `mcq uninstall` removes the registration. To use Chromium instead, set `MCQ_BROWSER=chromium` (or `both`). For a Chrome started with `--user-data-dir=DIR`, set `MCQ_CHROME_USER_DATA_DIR=DIR`. The npm package also contains the extension: `mcq status --json` prints its folder (`extensionDir`), which you can load instead of the zip.
 
-1. Open `chrome://extensions` and switch on **Developer mode**.
-2. Click **Load unpacked** and pick the `extension/` folder. `mcq status` prints its full path (`extensionDir` in `--json`).
-3. Open the portal and sign in. **Quick deliver & pay** (a lightning-bolt icon in the portal's own icon style) is the first item in the portal's sidebar, and it is the page that opens when the store dashboard loads. There is no floating button, overlay or keyboard shortcut.
+If the extension was already loaded before the first `mcq` run, reload it once in `chrome://extensions`. Then `mcq status` should say `ok`. Usage: [`mcq` (for agents)](#mcq-for-agents).
 
-There is no separate install step for the helper. Every `mcq` command registers the Chrome native-messaging host if it is missing, and does nothing if it is already there. `mcq uninstall` removes the registration. To use Chromium instead, set `MCQ_BROWSER=chromium` (or `both`). For a Chrome started with `--user-data-dir=DIR`, set `MCQ_CHROME_USER_DATA_DIR=DIR`. If the extension was loaded before the first `mcq` run, reload it once in `chrome://extensions`. The extension id is fixed (`lplikmongifhhekaaddbbpdlbmhemonk`) by the public key in `extension/manifest.json`.
+### Troubleshooting
 
-Chrome shows a "developer mode extensions" notice for unpacked extensions. That is expected.
+`mcq status` names the first thing that is missing, with a stable code and exit code:
+
+| `mcq status` | Exit | What to do |
+|---|---|---|
+| `ok` | 0 | Nothing. It also shows the store and the open-order counts. |
+| `chrome_not_running` | 10 | Open Chrome and the portal. |
+| `extension_missing` | 11 | Chrome runs, but the extension's helper is not connected. Check that the extension is loaded and enabled in `chrome://extensions`, then click its reload arrow and reload the portal tab. This is also the answer right after the first `mcq` run, and after an update. A custom Chrome profile (`--user-data-dir`) needs `MCQ_CHROME_USER_DATA_DIR` (macOS/Linux). |
+| `helper_not_registered` | 12 | The helper could not be registered. The message says why: on Windows usually *mcq.exe is in use* (close Chrome and run `mcq.exe` again); on macOS/Linux a folder that cannot be written. Running `mcq uninstall` and then `mcq status` starts clean. |
+| `not_signed_in` | 13 | Sign in to the portal in Chrome. |
+| `agent_access_off` | 14 | Agent access is off in the panel's **⚙** menu. Turn it on only if agents should use the portal. |
+
+Other problems:
+
+- **The Quick deliver & pay item is missing from the sidebar**: reload the portal tab. After loading or updating the extension, tabs that were already open keep the old code until they are reloaded.
+- **"Manifest file is missing or unreadable" in Load unpacked**: you picked the folder above the unzipped files. Pick the folder that has `manifest.json` in it.
+- **`mcq` is not found on Windows**: open a new terminal after the first run, or run `%LOCALAPPDATA%\MyCleanersHelper\mcq.exe` directly.
+- **A bill or tag did not print**: without a printer set up, printing opens the browser print dialog in the portal tab; check that the dialog was not closed, and pick the right printer there. `mcq config` shows the configured printers and the queues found.
+- `mcq <command> --help` explains every command, and `mcq --help --json` gives the same in machine-readable form.
 
 ## Using the panel
 
@@ -243,8 +312,10 @@ flowchart LR
 - `extension/agent.js`: the `mcq` commands. They run in the portal tab when one is open, otherwise in the service worker.
 - `helper/host.js`: started by Chrome when the extension connects.
 - `helper/print.js`: RAW printing of final bills, the cloth-tag PDF job (`helper/tagpdf.js`) and the `mcq config` settings.
-- `helper/register.js`: the native-host registration.
-- `cli/`: `mcq`.
+- `helper/register.js`: the native-host registration (macOS/Linux; on Windows it hands over to `helper/winstall.js`).
+- `helper/winstall.js`: the Windows first-run install of `mcq.exe` (copy, user `PATH`, Chrome registry key) and its uninstall.
+- `cli/`: `mcq`. `cli/mcq.js` `run()` is also the entry of `mcq.exe`: started by Chrome with the extension's origin as its argument, it runs the helper instead of the CLI.
+- `scripts/build-exe.js`: bundles `cli/mcq.js` and its files into one script and builds the single executable with `node --build-sea`. `scripts/set-version.js`: stamps a release version into `package.json` and `extension/manifest.json`.
 
 ### Portal endpoints used
 
@@ -271,7 +342,8 @@ Requests send `credentials: "include"` and the portal's `x-app-client: store` he
 
 - **No credentials handled**: the browser attaches the portal's httpOnly session cookie. The extension never reads, stores or logs cookies, tokens or passwords.
 - **Writes**: status steps first, each after a fresh read and only if the portal currently lists that transition. Then **one payment per order**, after re-reading the balance. A payment goes through only if the balance is still what was confirmed. It is never more than the balance, and its `Idempotency-Key` (`mcq-<order>-<amount>-<balance>`) makes a retry or double click record it only once. A failed step stops that order's payment. Partial failures are listed per order.
-- **Helper**: listens on `127.0.0.1` only, on a random port, with a random 256-bit token. It refuses requests with a browser `Origin` or a foreign `Host` header (DNS rebinding) and bodies over 512 KB (room for an import of 200 orders). The discovery file `~/Library/Application Support/MyCleanersQuick/endpoint.json` is mode `0600` in a `0700` folder and is removed when Chrome disconnects. `mcq` refuses to use it if others can read it.
+- **Helper**: listens on `127.0.0.1` only, on a random port, with a random 256-bit token. It refuses requests with a browser `Origin` or a foreign `Host` header (DNS rebinding) and bodies over 512 KB (room for an import of 200 orders). The discovery file `~/Library/Application Support/MyCleanersQuick/endpoint.json` is mode `0600` in a `0700` folder and is removed when Chrome disconnects. `mcq` refuses to use it if others can read it. On Windows it is `%LOCALAPPDATA%\MyCleanersHelper\endpoint.json`, inside the user's own profile.
+- **Windows install**: per user only (`HKCU`, `%LOCALAPPDATA%`), no admin rights, nothing outside those two places, all of it removed by `mcq uninstall`.
 - **Agent switch** off: every agent call is refused (`agent_access_off`), and the attempt is logged in Activity.
 
 ## Development
@@ -283,6 +355,17 @@ node test/fuzz/run.mjs --cdp http://127.0.0.1:9222    # fuzz the real panel agai
 node test/fuzz/run.mjs --serve                        # or open the printed URL in any Chrome
 node test/fuzz/run.mjs --cdp http://127.0.0.1:9222 --page /test/portal/shell.html --seeds 1   # sidebar/page integration
 node test/fuzz/run.mjs --cdp http://127.0.0.1:9222 --page /test/portal/order.html --seeds 1   # order-page Quick update bar
+node scripts/build-exe.js --out dist/mcq                # single executable (needs an official Node >= 25.5 build with SEA)
+node test/exe-smoke.js dist/mcq                         # its smoke test (the full Windows install test runs in CI)
+```
+
+### Releases
+
+`.github/workflows/release.yml` runs the tests and builds everything on every push to `main` and every pull request, including `mcq.exe` and its install/uninstall smoke test on `windows-latest`. Pushing a tag `vX.Y.Z` also stamps that version into the package and the extension manifest and publishes a GitHub Release with the extension zip, `mcq.exe`, the npm `.tgz` and `SHA256SUMS`:
+
+```sh
+node scripts/set-version.js v0.2.0 && git commit -am "v0.2.0" && git tag v0.2.0
+git push git@github.com:tanmayv/MyCleanersHelper.git main v0.2.0   # SSH: pushes that touch .github/workflows need it
 ```
 
 `test/portal/order.html` runs the bar on a fake order page. It checks placement at the top of `<main>`, that the info line matches the portal, the defaults, Apply → confirm (a double click never skips it, an edit drops it), a partial cash payment (status step, then one payment with an Idempotency-Key), Print bill / Print tag with no writes, closed orders, SPA navigation and re-renders, a balance changed after confirming (nothing is paid), hiding behind our page, and Hindi. `?shot=en|hi` only shows the bar, for screenshots.

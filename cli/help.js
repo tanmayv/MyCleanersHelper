@@ -286,7 +286,7 @@ const HELP = {
   name: 'mcq',
   purpose: 'Agent access to the MyCleaners store portal through the "Quick deliver & pay" Chrome extension: look up open orders, list orders, customers and pickups & leads with filters and pagination, mark orders Ready for pickup or Delivered, record UPI/cash payments, print bills and create new orders (one or a file of them), using the user\'s own signed-in portal session.',
   prerequisites: [
-    'Chrome is running with the extension loaded (chrome://extensions > Load unpacked > the extension/ folder; mcq status prints the path).',
+    'Chrome is running with the extension loaded (chrome://extensions > Load unpacked > the unzipped release zip, or the npm package\'s extension/ folder that mcq status prints).',
     'The user is signed in to https://www.mycleaners.store (a portal tab is best; without one the extension calls the portal itself).',
     'Agent access is on in the panel. Every call is shown to the user in the panel\'s Activity list.',
     'No install step: every command registers the Chrome native host if needed.',

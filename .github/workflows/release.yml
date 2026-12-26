@@ -1,0 +1,143 @@
+# Tests on every push to main and every pull request. A version tag (v1.2.3) also builds the release assets and
+# publishes a GitHub Release with them:
+#   MyCleanersHelper-extension-v1.2.3.zip   Chrome extension (manifest version = tag), for Load unpacked
+#   mcq.exe                                 Windows x64 single executable: the mcq CLI and the Chrome native host
+#   mycleaners-helper-1.2.3.tgz             npm package (npm install -g <file>) for macOS / Linux
+#   SHA256SUMS                              sha256 of the three files above
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '26'   # node --build-sea needs Node >= 25.5
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1; }
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"; echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"; echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}' }
+      - name: Syntax check
+        run: for f in extension/*.js cli/*.js helper/*.js scripts/*.js test/*.js; do node --check "$f"; done
+      - name: Unit and end-to-end tests
+        run: node --test test/*.test.js
+
+  package:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}' }
+      - name: Stamp the tag version
+        if: needs.version.outputs.release == 'true'
+        run: node scripts/set-version.js "${{ needs.version.outputs.version }}"
+      - name: Extension zip and npm package
+        run: |
+          set -euo pipefail
+          v="v$(node -p "require('./package.json').version")"
+          mkdir -p dist
+          test "$(node -p "require('./extension/manifest.json').version")" = "${v#v}"
+          # Files at the top level of the zip: the unzipped folder is the one to pick in Load unpacked.
+          (cd extension && zip -X -r "../dist/MyCleanersHelper-extension-$v.zip" .)
+          npm pack --pack-destination dist
+          unzip -l "dist/MyCleanersHelper-extension-$v.zip"
+          tar tzf dist/mycleaners-helper-*.tgz
+      - uses: actions/upload-artifact@v4
+        with: { name: package, path: dist/, if-no-files-found: error }
+
+  windows:
+    needs: [version, test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}' }
+      - name: Stamp the tag version
+        if: needs.version.outputs.release == 'true'
+        run: node scripts/set-version.js "${{ needs.version.outputs.version }}"
+      - name: Build mcq.exe (Node single executable)
+        run: node scripts/build-exe.js --out dist/mcq.exe
+      - name: Smoke test (first-run install, idempotent, PATH, Chrome host, uninstall)
+        run: node test/exe-smoke.js dist/mcq.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/mcq.exe, if-no-files-found: error }
+
+  # macOS: npm install -g of the packed tgz puts mcq on PATH and mcq status works with no install step.
+  # Not a release gate: hosted macOS runners can sit queued for a long time.
+  macos-npm:
+    needs: [package]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: package, path: dist }
+      - name: npm install -g the tgz, then mcq status
+        run: |
+          set -uo pipefail
+          npm install -g dist/mycleaners-helper-*.tgz --prefix "$RUNNER_TEMP/npm-global"
+          export PATH="$RUNNER_TEMP/npm-global/bin:$PATH"
+          command -v mcq
+          export MCQ_DATA_DIR="$RUNNER_TEMP/mcq-data" MCQ_CHROME_USER_DATA_DIR="$RUNNER_TEMP/chrome" MCQ_ASSUME_CHROME=stopped
+          mcq status --json; code=$?
+          test "$code" -eq 10 || { echo "::error::expected chrome_not_running (10), got $code"; exit 1; }
+          test -f "$MCQ_CHROME_USER_DATA_DIR/NativeMessagingHosts/com.mycleaners.quick.json"
+          mcq uninstall
+
+  release:
+    if: needs.version.outputs.release == 'true'
+    needs: [version, package, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Collect assets and SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp artifacts/package/* artifacts/windows/mcq.exe release/
+          cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          Setup guide: https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#setup
+
+          - **Extension**: unzip \`MyCleanersHelper-extension-${TAG}.zip\`, then \`chrome://extensions\` > Developer mode > Load unpacked > the unzipped folder.
+          - **Windows**: download \`mcq.exe\` and run it once (double-click or from a terminal). It installs itself for your user; open a new terminal and run \`mcq status\`.
+          - **macOS / Linux**: \`npm install -g https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/mycleaners-helper-${TAG#v}.tgz\`, then \`mcq status\`.
+
+          Verify downloads with \`SHA256SUMS\`.
+          EOF
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "MyCleanersHelper $TAG" --notes-file notes.md --verify-tag
