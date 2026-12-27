@@ -29,6 +29,11 @@
       <button type="button" class="linkbtn" id="accLog"></button>
       <label class="switch" data-t-title="agentSwitch"><input type="checkbox" id="accOn" checked><span></span></label>
     </div>
+    <div class="access" id="autoRow">
+      <span class="dot"></span>
+      <span><b data-t="autoSignIn"></b> <span id="autoState"></span> · <span data-t="autoSignInWho"></span></span>
+      <label class="switch" data-t-title="autoSignInSwitch"><input type="checkbox" id="autoOn" checked><span></span></label>
+    </div>
     <div class="activity hide" id="activity"><div id="actRows"></div><div class="hint" id="actHint"></div></div>
   </div>
 
@@ -125,7 +130,7 @@
     const S = {
       lang: 'en', step: 'pick', view: 'list', orders: [], load: 'idle', loadErr: '', loadedAt: 0, store: { storeName: '', storeCode: '' },
       cust: null, many: null, sel: new Map(), plan: null, results: null, running: false,
-      agentOn: true, helper: { connected: false, error: '' }, activity: [], printed: 0,
+      agentOn: true, autoOn: true, helper: { connected: false, error: '' }, activity: [], printed: 0,
       // Bulk edit (mock v6): bsel = selected order ids, anchor = last clicked id (Shift+click range), busy = target being checked.
       bulk: false, bsel: new Set(), anchor: null, bulkBusy: null, bulkPrint: null,
       printing: null, lastPrintOnly: null,          // print only (bill / tag): the kind being printed, and the last result
@@ -684,6 +689,7 @@
       $('access').classList.toggle('down', S.agentOn && !S.helper.connected);
       $('gear').title = `${t.settings} · ${t.agentAccess} ${S.agentOn ? t.on : t.off}`;
       $('accState').textContent = S.agentOn ? t.on : t.off;
+      $('autoOn').checked = S.autoOn; $('autoRow').classList.toggle('off', !S.autoOn); $('autoState').textContent = S.autoOn ? t.on : t.off;
       $('accLog').textContent = t.activity(S.activity.length);
       const rows = S.activity.slice(-30).reverse();
       $('actRows').innerHTML = rows.length ? rows.map(a => `<div class="actrow"><span class="${a.ok ? 'ok' : 'err'}">${a.ok ? '✓' : '✗'}</span> ${esc(new Date(a.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }))} · ${esc(t.act(a))}</div>`).join('')
@@ -691,6 +697,8 @@
       $('actHint').textContent = S.agentOn && !S.helper.connected ? t.helperDown : t.actHint;
     }
     $('accOn').onchange = () => { S.agentOn = $('accOn').checked; ctx.storage.set({ agentAccess: S.agentOn }); renderAccess(); };
+    // Auto sign-in (extension/login.js) on the portal's sign-in page; on unless switched off here.
+    $('autoOn').onchange = () => { S.autoOn = $('autoOn').checked; ctx.storage.set({ autoSignIn: S.autoOn }); renderAccess(); };
     // The ⚙ popover: opens on click, closes on a second click, Escape or a click anywhere else.
     const popOpen = () => !$('pop').classList.contains('hide');
     function setPop(open) {
@@ -707,6 +715,7 @@
     function fromStorage(v) {
       if (v.lang === 'hi' || v.lang === 'en') S.lang = v.lang;
       if (typeof v.agentAccess === 'boolean') S.agentOn = v.agentAccess;
+      if (typeof v.autoSignIn === 'boolean') S.autoOn = v.autoSignIn;
       if (Array.isArray(v.activity)) S.activity = v.activity;
       if (v.helperState && typeof v.helperState === 'object') S.helper = { connected: !!v.helperState.connected, error: String(v.helperState.error || '') };
     }
@@ -717,7 +726,7 @@
       langChanged ? applyLang() : renderAccess();
     });
 
-    const ready = track(Promise.resolve(ctx.storage.get(['lang', 'agentAccess', 'activity', 'helperState'])).then(v => { fromStorage(v || {}); }, () => {}).then(() => {
+    const ready = track(Promise.resolve(ctx.storage.get(['lang', 'agentAccess', 'autoSignIn', 'activity', 'helperState'])).then(v => { fromStorage(v || {}); }, () => {}).then(() => {
       applyLang(); show('pick'); setView('list'); renderList();
     }));
 

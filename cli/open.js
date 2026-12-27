@@ -4,6 +4,8 @@
 const { spawn } = require('node:child_process');
 
 const STORE_URL = 'https://www.mycleaners.store/';
+// The tab mcq opens carries #mcq-open: the extension then allows one new auto sign-in try (extension/login.js).
+const OPEN_URL = STORE_URL + '#mcq-open';
 const WAIT_DEFAULT_S = 90, WAIT_MAX_S = 600, POLL_MS = 2000;
 // Codes that opening Chrome (and waiting) can fix. Everything else is final at once.
 const FIXABLE = new Set(['chrome_not_running', 'extension_missing', 'not_signed_in']);
@@ -18,14 +20,14 @@ function launchCommands(platform, { browser = 'chrome', dataDir = null } = {}) {
     if (platform === 'darwin') {
       const app = n === 'chrome' ? 'Google Chrome' : 'Chromium';
       // open -a hands the URL to a running Chrome; extra Chrome flags need --args (and -n is then not wanted: same profile).
-      out.push({ file: 'open', args: dataDir ? ['-a', app, '--args', ...dirArg, STORE_URL] : ['-a', app, STORE_URL], waitExit: true });
+      out.push({ file: 'open', args: dataDir ? ['-a', app, '--args', ...dirArg, OPEN_URL] : ['-a', app, OPEN_URL], waitExit: true });
     } else if (platform === 'win32') {
       // `start` finds chrome.exe through its App Paths registry entry; the empty "" is the window title. cmd.exe does
       // not follow the C runtime's quoting, so the line is passed verbatim (cmd /s strips the outer quotes).
       const dir = dataDir ? ` --user-data-dir="${dataDir.replace(/"/g, '')}"` : '';
-      out.push({ file: 'cmd.exe', args: ['/d', '/s', '/c', `"start "" ${n === 'chrome' ? 'chrome' : 'chromium'}${dir} ${STORE_URL}"`], verbatim: true, waitExit: true });
+      out.push({ file: 'cmd.exe', args: ['/d', '/s', '/c', `"start "" ${n === 'chrome' ? 'chrome' : 'chromium'}${dir} ${OPEN_URL}"`], verbatim: true, waitExit: true });
     } else {
-      for (const bin of n === 'chrome' ? ['google-chrome', 'google-chrome-stable'] : ['chromium', 'chromium-browser']) out.push({ file: bin, args: [...dirArg, STORE_URL] });
+      for (const bin of n === 'chrome' ? ['google-chrome', 'google-chrome-stable'] : ['chromium', 'chromium-browser']) out.push({ file: bin, args: [...dirArg, OPEN_URL] });
     }
   }
   return out;
@@ -90,4 +92,4 @@ async function openAndWait(deps, waitS = WAIT_DEFAULT_S) {
   return { ...d, opened: { launched: !!(launched && launched.started), steps, waitedMs: now() - t0 } };
 }
 
-module.exports = { STORE_URL, WAIT_DEFAULT_S, WAIT_MAX_S, POLL_MS, FIXABLE, launchCommands, startOne, launch, openAndWait };
+module.exports = { STORE_URL, OPEN_URL, WAIT_DEFAULT_S, WAIT_MAX_S, POLL_MS, FIXABLE, launchCommands, startOne, launch, openAndWait };

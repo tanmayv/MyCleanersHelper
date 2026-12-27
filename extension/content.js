@@ -74,6 +74,8 @@
   // The quick bar on the portal's own order page (/store/orders/:id); same lock as the panel and agent calls.
   MCQOrderBar.install({ api, lock, storage, printOnly, onChanged: () => panel.agentChanged() });
   const agentCtx = { api, lock, printBills, printTags, onChanged: () => panel.agentChanged() };
+  // Auto sign-in on the portal's sign-in page (extension/login.js); the top page only, never in frames.
+  if (window.top === window) MCQLogin.install({ doc: document, win: window, storage, credentials: navigator.credentials, texts: MCQI18N }).catch(() => {});
 
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id || !msg || typeof msg !== 'object') return false;

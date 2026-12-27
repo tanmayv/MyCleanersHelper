@@ -6,10 +6,10 @@ const { EventEmitter } = require('node:events');
 const Open = require('../cli/open.js');
 const { parse } = require('../cli/args.js');
 
-const URL = 'https://www.mycleaners.store/';
+const URL = 'https://www.mycleaners.store/#mcq-open';
 
 test('open: launch command per OS, fixed URL only', () => {
-  assert.equal(Open.STORE_URL, URL);
+  assert.equal(Open.OPEN_URL, URL); assert.equal(Open.STORE_URL, 'https://www.mycleaners.store/');
   assert.deepEqual(Open.launchCommands('darwin'), [{ file: 'open', args: ['-a', 'Google Chrome', URL], waitExit: true }]);
   assert.deepEqual(Open.launchCommands('darwin', { dataDir: '/tmp/p' }), [{ file: 'open', args: ['-a', 'Google Chrome', '--args', '--user-data-dir=/tmp/p', URL], waitExit: true }]);
   assert.deepEqual(Open.launchCommands('darwin', { browser: 'both' }).map(c => c.args[1]), ['Google Chrome', 'Chromium']);
@@ -77,7 +77,7 @@ test('open: wait loop walks each status code to ok, opening one tab', async () =
   assert.equal(d.code, 'ok'); assert.equal(r.launches.length, 1, 'one launch');
   assert.deepEqual(d.opened.steps.map(s => s.code), ['chrome_not_running', 'extension_missing', 'not_signed_in', 'ok'], 'each change once');
   assert.equal(d.opened.launched, true); assert.equal(d.opened.waitedMs, 5 * Open.POLL_MS);
-  assert.ok(r.lines.some(l => l.includes(URL)));
+  assert.ok(r.lines.some(l => l.includes(Open.STORE_URL)));
 });
 
 test('open: already ok opens nothing; final codes are not waited on; timeout keeps the last code', async () => {

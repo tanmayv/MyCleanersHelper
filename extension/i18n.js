@@ -65,6 +65,14 @@
     en: {
       title: 'Quick deliver & pay', settings: 'Settings', agentAccess: 'Agent access', on: 'on', off: 'off', agentWho: 'agents on this PC can use the extension',
       agentSwitch: 'Allow agents on this PC to use the extension', activity: n => `Activity (${n})`, act: actEn,
+      // Auto sign-in banner on the portal's sign-in page, and its ⚙ switch
+      signInSoon: n => `Signing in automatically in ${n} s with the password saved in Chrome…`, signInCancel: 'Cancel',
+      signInBusy: 'Signing in…', signInClick: 'Chrome needs one click to fill in your saved password.', signInGo: 'Click to sign in',
+      signInFailed: m => `Auto sign-in did not work: ${m}. It will not try again; sign in by hand.`,
+      signInNoAnswer: 'Auto sign-in got no answer from the portal. It will not try again; sign in by hand.',
+      signInNoFill: 'Chrome did not fill in a saved password. Sign in by hand.',
+      signInLocked: 'Auto sign-in is paused after a failed try. Sign in by hand.',
+      autoSignIn: 'Auto sign-in', autoSignInWho: 'with the password saved in Chrome', autoSignInSwitch: 'Sign in automatically on the sign-in page',
       age: a => (!a ? '' : a.unit === 'now' ? 'just now' : a.unit === 'min' ? `${a.n} min ago` : a.unit === 'hr' ? `${a.n} hr ago` : `${a.n} day${a.n === 1 ? '' : 's'} ago`),
       actHint: 'Everything an agent does is listed here. Turn the switch off to block agent access.',
       actNone: 'No agent activity yet.', helperDown: 'The local helper is not connected. Ask your agent to check its setup once, then reload this page.',
@@ -113,6 +121,13 @@
     hi: {
       title: 'तुरंत डिलीवरी और भुगतान', settings: 'सेटिंग्स', agentAccess: 'एजेंट एक्सेस', on: 'चालू', off: 'बंद', agentWho: 'इस PC के एजेंट एक्सटेंशन इस्तेमाल कर सकते हैं',
       agentSwitch: 'इस PC के एजेंटों को एक्सटेंशन इस्तेमाल करने दें', activity: n => `गतिविधि (${n})`, act: actHi,
+      signInSoon: n => `${n} सेकंड में Chrome में सेव पासवर्ड से अपने-आप साइन इन हो रहा है…`, signInCancel: 'रद्द करें',
+      signInBusy: 'साइन इन हो रहा है…', signInClick: 'सेव पासवर्ड भरने के लिए Chrome को एक क्लिक चाहिए।', signInGo: 'साइन इन के लिए क्लिक करें',
+      signInFailed: m => `अपने-आप साइन इन नहीं हुआ: ${m}। दोबारा कोशिश नहीं होगी; खुद साइन इन करें।`,
+      signInNoAnswer: 'पोर्टल से जवाब नहीं मिला। दोबारा कोशिश नहीं होगी; खुद साइन इन करें।',
+      signInNoFill: 'Chrome ने सेव पासवर्ड नहीं भरा। खुद साइन इन करें।',
+      signInLocked: 'एक असफल कोशिश के बाद अपने-आप साइन इन रुका है। खुद साइन इन करें।',
+      autoSignIn: 'अपने-आप साइन इन', autoSignInWho: 'Chrome में सेव पासवर्ड से', autoSignInSwitch: 'साइन इन पेज पर अपने-आप साइन इन करें',
       age: a => (!a ? '' : a.unit === 'now' ? 'अभी' : a.unit === 'min' ? `${a.n} मिनट पहले` : a.unit === 'hr' ? `${a.n} घंटे पहले` : `${a.n} दिन पहले`),
       actHint: 'एजेंट की हर कार्रवाई यहाँ दिखती है। एजेंट एक्सेस रोकने के लिए स्विच बंद करें।',
       actNone: 'अभी तक किसी एजेंट ने कुछ नहीं किया।', helperDown: 'लोकल हेल्पर जुड़ा नहीं है। अपने एजेंट से एक बार सेटअप जाँचने को कहें, फिर यह पेज रीलोड करें।',

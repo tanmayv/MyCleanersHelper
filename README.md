@@ -35,6 +35,16 @@ Chrome shows a "developer mode extensions" notice for unpacked extensions. That 
 
 Open `https://www.mycleaners.store` and sign in as usual. The extension uses that signed-in session: it never asks for or stores a password, cookie or token. When the portal signs you out, sign in again; nothing else is needed.
 
+**Auto sign-in.** If Chrome has the store's username and password saved, the extension signs in for you on the portal's sign-in page:
+
+1. A banner says *Signing in automatically in 3 s…* and has **Cancel**. Cancel, or typing or clicking in the form, stops it.
+2. After 3 s it asks Chrome for the saved login (Chrome's own *auto sign-in*) and submits the portal's own form with it.
+3. If Chrome does not hand the login over without a click, the banner shows **Click to sign in**. One click lets Chrome fill in the saved password, and the form is sent.
+4. **One try only.** If the portal says the password is wrong (or does not answer), the banner shows the portal's message and auto sign-in pauses until you sign in by hand. A tab opened by `mcq open` may try once more. So a wrong saved password can never lock the account through retries.
+5. Turn it off with **Auto sign-in** in the panel's **⚙** menu (on by default).
+
+The extension never stores, logs or sends the password anywhere. It only passes through the portal's own sign-in form, and `mcq` never sees it.
+
 ### 3. The Quick deliver & pay page
 
 **Quick deliver & pay** (a lightning-bolt icon in the portal's own icon style) is the first item in the portal's own sidebar, and it is the page that opens when the store dashboard loads. Every portal page (including **Dashboard**) stays one click away in the sidebar. There is no floating button, overlay or keyboard shortcut. See [Using the panel](#using-the-panel).
@@ -81,7 +91,7 @@ If the extension was already loaded before the first `mcq` run, reload it once i
 | `chrome_not_running` | 10 | Open Chrome and the portal, or run `mcq open` (see [Open Chrome from `mcq`](#open-chrome-from-mcq)). |
 | `extension_missing` | 11 | Chrome runs, but the extension's helper is not connected. Check that the extension is loaded and enabled in `chrome://extensions`, then click its reload arrow and reload the portal tab. This is also the answer right after the first `mcq` run, and after an update. A custom Chrome profile (`--user-data-dir`) needs `MCQ_CHROME_USER_DATA_DIR` (macOS/Linux). |
 | `helper_not_registered` | 12 | The helper could not be registered. The message says why: on Windows usually *mcq.exe is in use* (close Chrome and run `mcq.exe` again); on macOS/Linux a folder that cannot be written. Running `mcq uninstall` and then `mcq status` starts clean. |
-| `not_signed_in` | 13 | Sign in to the portal in Chrome. `mcq open` opens a fresh sign-in page. |
+| `not_signed_in` | 13 | Sign in to the portal in Chrome. `mcq open` opens a fresh sign-in page, where auto sign-in (see [Sign in](#2-sign-in)) can sign in with Chrome's saved password. |
 | `agent_access_off` | 14 | Agent access is off in the panel's **⚙** menu. Turn it on only if agents should use the portal. |
 
 Other problems:
@@ -120,7 +130,7 @@ Other problems:
 - **Print bill** / **Print tag** on each order card, and for a bulk selection, **only print**: they read the orders again and never change status or payment. *Print bill* prints the final bill on the receipt printer. *Print tag* prints the order's cloth (challan) tags, one label per piece, like the portal's **Print Tags** (see [Cloth tags](#cloth-tags)). A short note confirms what was sent and says the status was not changed.
 - **On the portal's own order page** (`/store/orders/<id>`), a **Quick update** bar sits above the portal's content. It shows the order's status, balance and customer, and has the same quick update as the page: **Ready for pickup** / **Delivered**, the amount to collect (0 to the balance) with **Unpaid | Cash | UPI**, and **Apply** then **Yes, apply**. The write rules are the same (status first, then one payment with its Idempotency-Key, only if the balance is still what was confirmed). It also has **Print bill** and **Print tag**, which only print. Apply does not print. Closed orders (Delivered, Cancelled) show only the print buttons. The portal page itself shows the change after a reload (the bar offers one).
 - **EN / हिं** switches the language and is remembered.
-- The **⚙** button in the header opens a small menu with the **Agent access** switch, which allows or blocks `mcq`. Nothing about agents shows on the page itself. **Activity** lists every agent call in plain words (for example *Checked status* or *Delivered + paid ₹410.00 UPI DEMO01-00406*), never as command text.
+- The **⚙** button in the header opens a small menu with the **Auto sign-in** switch (see [Sign in](#2-sign-in)) and the **Agent access** switch, which allows or blocks `mcq`. Nothing about agents shows on the page itself. **Activity** lists every agent call in plain words (for example *Checked status* or *Delivered + paid ₹410.00 UPI DEMO01-00406*), never as command text.
 
 ## `mcq` (for agents)
 
@@ -418,7 +428,7 @@ Requests send `credentials: "include"` and the portal's `x-app-client: store` he
 
 ## Safety
 
-- **No credentials handled**: the browser attaches the portal's httpOnly session cookie. The extension never reads, stores or logs cookies, tokens or passwords.
+- **No credentials handled**: the browser attaches the portal's httpOnly session cookie. The extension never reads, stores or logs cookies or tokens. Auto sign-in hands Chrome's saved login straight to the portal's own sign-in form and keeps nothing; only a *paused after a failed try* flag (a time, no credential) is stored.
 - **Writes**: status steps first, each after a fresh read and only if the portal currently lists that transition. Then **one payment per order**, after re-reading the balance. A payment goes through only if the balance is still what was confirmed. It is never more than the balance, and its `Idempotency-Key` (`mcq-<order>-<amount>-<balance>`) makes a retry or double click record it only once. A failed step stops that order's payment. Partial failures are listed per order.
 - **Helper**: listens on `127.0.0.1` only, on a random port, with a random 256-bit token. It refuses requests with a browser `Origin` or a foreign `Host` header (DNS rebinding) and bodies over 512 KB (room for an import of 200 orders). The discovery file `~/Library/Application Support/MyCleanersQuick/endpoint.json` is mode `0600` in a `0700` folder and is removed when Chrome disconnects. `mcq` refuses to use it if others can read it. On Windows it is `%LOCALAPPDATA%\MyCleanersHelper\endpoint.json`, inside the user's own profile.
 - **Windows install**: per user only (`HKCU`, `%LOCALAPPDATA%`), no admin rights, nothing outside those two places, all of it removed by `mcq uninstall`.
@@ -433,6 +443,7 @@ node test/fuzz/run.mjs --cdp http://127.0.0.1:9222    # fuzz the real panel agai
 node test/fuzz/run.mjs --serve                        # or open the printed URL in any Chrome
 node test/fuzz/run.mjs --cdp http://127.0.0.1:9222 --page /test/portal/shell.html --seeds 1   # sidebar/page integration
 node test/fuzz/run.mjs --cdp http://127.0.0.1:9222 --page /test/portal/order.html --seeds 1   # order-page Quick update bar
+node test/portal/login-run.mjs                          # auto sign-in on a fake sign-in page (own headless Chrome, real clicks/keys)
 node scripts/build-exe.js --out dist/mcq                # single executable (needs an official Node >= 25.5 build with SEA)
 node test/exe-smoke.js dist/mcq                         # its smoke test (the full Windows install test runs in CI)
 ```

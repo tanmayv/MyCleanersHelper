@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign-in page test</title>
+<style>body{margin:0;font:14px system-ui}form{width:320px;margin:120px auto;display:grid;gap:12px}input{height:36px;font:inherit}</style></head>
+<body>
+<!-- The portal's sign-in page shape (app/page chunk, StoreLoginPage): a form with autocomplete=username and
+     current-password inputs whose values live in component state (set only by input events, like React's onChange),
+     onSubmit -> POST /api/v1/auth/store-staff/login { username, password }; success -> router push /store; failure -> role=alert. -->
+<div id="app"></div>
+<script src="/extension/i18n.js"></script>
+<script src="/extension/login.js"></script>
+<script>
+  const USER = 'demo-user', PASS = 'demo-pass-123';
+  let st, requests, credCalls, mem, logs;
+  // console is watched: no credential value may ever be logged.
+  for (const k of ['log', 'info', 'warn', 'error', 'debug']) { const o = console[k].bind(console); console[k] = (...a) => { logs.push(a.map(String).join(' ')); o(...a); }; }
+
+  function render() {
+    const app = document.getElementById('app');
+    app.innerHTML = `<form id="f"><label>Username <input id="u" type="text" autocomplete="username" required></label>
+      <label>Password <input id="p" type="password" autocomplete="current-password" required></label>
+      <button type="submit" id="login">Login</button><div id="err"></div></form>`;
+    const f = document.getElementById('f');
+    // State is only what input events say (like React's onChange). Setting .value without an event changes nothing.
+    document.getElementById('u').addEventListener('input', e => { st.username = e.target.value; });
+    document.getElementById('p').addEventListener('input', e => { st.password = e.target.value; });
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      requests.push({ username: st.username, password: st.password, by: window.__byHand ? 'hand' : 'auto' });
+      await new Promise(r => setTimeout(r, 150));
+      if (st.username.trim() === USER && st.password === PASS) { history.pushState(null, '', '/store'); app.innerHTML = '<h1>Dashboard</h1>'; }
+      else document.getElementById('err').innerHTML = '<div role="alert">Invalid login credentials</div>';
+    });
+  }
+
+  function storage() {
+    return {
+      get: async keys => Object.fromEntries(keys.filter(k => k in mem).map(k => [k, mem[k]])),
+      set: async v => { Object.assign(mem, JSON.parse(JSON.stringify(v))); },
+    };
+  }
+
+  // One scenario: fresh page state, then install. o: { path, hash, cred: 'ok'|'wrong'|null|'throw', fill, mem, delayMs }
+  window.start = function (o = {}) {
+    st = { username: '', password: '' }; requests = []; credCalls = []; logs = []; mem = o.mem || {};
+    document.querySelectorAll('mcq-signin').forEach(x => x.remove());
+    history.replaceState(null, '', (o.path || '/') + (o.hash || ''));
+    render();
+    if (o.fill) { document.getElementById('u').value = o.fill.u; document.getElementById('p').value = o.fill.p; }   // what Chrome shows after a click
+    const credentials = { get: async opts => {
+      credCalls.push({ at: performance.now(), opts: JSON.stringify(opts) });
+      if (o.cred === 'throw') throw new Error('NotAllowedError');
+      if (o.cred === 'ok') return { type: 'password', id: USER, password: PASS };
+      if (o.cred === 'wrong') return { type: 'password', id: USER, password: 'nope' };
+      return null;
+    } };
+    const states = [];
+    const t0 = performance.now();
+    window.__done = null;
+    window.__p = MCQLogin.install({ doc: document, win: window, storage: storage(), credentials, texts: MCQI18N, delayMs: o.delayMs ?? 300, resultMs: 2000, findMs: 500, watchMs: 5000,
+      onState: s => states.push(s) }).then(s => { window.__done = s; });
+    window.__info = () => ({ done: window.__done, requests, credCalls: credCalls.map(c => ({ afterMs: Math.round(c.at - t0), opts: c.opts })), mem, path: location.pathname, hash: location.hash,
+      banner: bannerText(), logs, states });
+    return true;
+  };
+  function bannerText() { const h = document.querySelector('mcq-signin'); return h ? h.shadowRoot.querySelector('.b').innerText : null; }
+  // Centre of an element (inside the banner's shadow root with '!' prefix), for trusted CDP input.
+  window.rect = sel => {
+    const el = sel[0] === '!' ? document.querySelector('mcq-signin').shadowRoot.querySelector(sel.slice(1)) : document.querySelector(sel);
+    if (!el || el.classList.contains('hide')) return null;
+    const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  };
+</script>
+</body>
+</html>

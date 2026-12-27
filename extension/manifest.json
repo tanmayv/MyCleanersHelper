@@ -12,7 +12,7 @@
   "content_scripts": [
     {
       "matches": ["https://www.mycleaners.store/*"],
-      "js": ["core.js", "tags.js", "i18n.js", "api.js", "panel.css.js", "panel.js", "portal.js", "orderbar.js", "orders.js", "lists.js", "agent.js", "content.js"],
+      "js": ["core.js", "tags.js", "i18n.js", "api.js", "panel.css.js", "panel.js", "portal.js", "orderbar.js", "orders.js", "lists.js", "agent.js", "login.js", "content.js"],
       "run_at": "document_idle"
     }
   ]
