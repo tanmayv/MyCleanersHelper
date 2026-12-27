@@ -39,9 +39,10 @@ Open `https://www.mycleaners.store` and sign in as usual. The extension uses tha
 
 1. A banner says *Signing in automatically in 3 s…* and has **Cancel**. Cancel, or typing or clicking in the form, stops it.
 2. After 3 s it asks Chrome for the saved login (Chrome's own *auto sign-in*) and submits the portal's own form with it.
-3. If Chrome does not hand the login over without a click, the banner shows **Click to sign in**. One click lets Chrome fill in the saved password, and the form is sent.
-4. **One try only.** If the portal says the password is wrong (or does not answer), the banner shows the portal's message and auto sign-in pauses until you sign in by hand. A tab opened by `mcq open` may try once more. So a wrong saved password can never lock the account through retries.
-5. Turn it off with **Auto sign-in** in the panel's **⚙** menu (on by default).
+3. If Chrome does not hand it over, the extension clicks for you: Chrome only releases a password it filled in after a real click, so the extension sends one through Chrome's `debugger` access (hence that permission), then presses the portal's **Sign in** button. Chrome shows a *"… started debugging this browser"* bar for that second or two; the extension detaches straight after. It never reads the password, only checks that the fields are filled.
+4. If that is not possible, the banner shows **Click to sign in**. One click lets Chrome fill in the saved password, and the form is sent. A known cause: a password-manager extension (e.g. Proton Pass) showing its own pop-up on the sign-in page — Chrome does not let one extension work in a page holding another extension's frame. Turn that extension off for `www.mycleaners.store` to get zero-click sign-in.
+5. **One try only.** If the portal says the password is wrong (or does not answer), the banner shows the portal's message and auto sign-in pauses until you sign in by hand. A tab opened by `mcq open` may try once more. So a wrong saved password can never lock the account through retries.
+6. Turn it off with **Auto sign-in** in the panel's **⚙** menu (on by default).
 
 The extension never stores, logs or sends the password anywhere. It only passes through the portal's own sign-in form, and `mcq` never sees it.
 

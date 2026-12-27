@@ -75,7 +75,12 @@
   MCQOrderBar.install({ api, lock, storage, printOnly, onChanged: () => panel.agentChanged() });
   const agentCtx = { api, lock, printBills, printTags, onChanged: () => panel.agentChanged() };
   // Auto sign-in on the portal's sign-in page (extension/login.js); the top page only, never in frames.
-  if (window.top === window) MCQLogin.install({ doc: document, win: window, storage, credentials: navigator.credentials, texts: MCQI18N }).catch(() => {});
+  // trusted: real clicks sent by the background page (chrome.debugger), so Chrome releases the login it filled in.
+  const trusted = {
+    click: (x, y) => chrome.runtime.sendMessage({ type: 'mcq-signin-click', x, y }).catch(() => ({ ok: false })),
+    done: () => chrome.runtime.sendMessage({ type: 'mcq-signin-done' }).catch(() => ({ ok: false })),
+  };
+  if (window.top === window) MCQLogin.install({ doc: document, win: window, storage, credentials: navigator.credentials, trusted, texts: MCQI18N }).catch(() => {});
 
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id || !msg || typeof msg !== 'object') return false;

@@ -59,6 +59,18 @@ async function click(sel) {
 }
 async function typeKey(sel, ch) { await click(sel); await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, key: ch }); await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch }); }
 const start = o => ev(`window.start(${JSON.stringify(o)})`);
+// Stand-in for the background page's chrome.debugger: carry out the page's click requests as real CDP clicks.
+let pumping = true;
+(async function pump() {
+  while (pumping) {
+    const q = await ev('window.__takeClicks ? window.__takeClicks() : []').catch(() => []);
+    for (const c of q) {
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await pg.send('Input.dispatchMouseEvent', { type, x: c.x, y: c.y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+      await ev(`window.__clicked(${c.i})`).catch(() => {});
+    }
+    await sleep(50);
+  }
+})();
 const SECRET = 'demo-pass-123';
 const noLeak = i => {   // the password never reaches storage, logs or the banner
   assert.ok(!JSON.stringify(i.mem).includes(SECRET), 'not in storage'); assert.ok(!i.logs.join('\n').includes(SECRET), 'not logged');
@@ -122,6 +134,41 @@ const scenarios = {
     const i = await until(x => x.done);
     assert.equal(i.done, 'off'); assert.equal(i.banner, null); await sleep(500); assert.equal((await info()).credCalls.length, 0);
   },
+  async 'C: zero clicks: a debugger click releases the saved login, a second presses Sign in'() {
+    await start({ cred: null, trusted: 'ok', fillOnGesture: 'ok' });
+    const i = await until(x => x.done);
+    assert.equal(i.done, 'signed_in'); assert.equal(i.path, '/store'); assert.equal(i.trustedClicks, 2, 'release + Sign in');
+    assert.equal(i.requests.length, 1); assert.deepEqual(i.requests[0], { username: 'demo-user', password: SECRET, by: 'auto' }, 'values came from Chrome\'s fill');
+    assert.ok(i.doneCalls >= 1, 'debugger released'); assert.equal(i.mem.autoSignInLock, null); assert.equal(i.banner, null); noLeak(i);
+  },
+  async 'C: already filled: one debugger click on Sign in'() {
+    await start({ cred: null, trusted: 'ok', fill: { u: 'demo-user', p: SECRET } });
+    await ev(`(()=>{for(const id of ['u','p']){document.getElementById(id).dispatchEvent(new Event('input'))}return 1})()`);
+    const i = await until(x => x.done);
+    assert.equal(i.done, 'signed_in'); assert.equal(i.trustedClicks, 1); assert.equal(i.requests.length, 1);
+  },
+  async 'C: wrong saved password: one try, lock kept, no second click'() {
+    await start({ cred: null, trusted: 'ok', fillOnGesture: 'wrong' });
+    const i = await until(x => x.done);
+    assert.equal(i.done, 'failed'); assert.equal(i.requests.length, 1); assert.equal(i.trustedClicks, 2);
+    assert.ok(i.mem.autoSignInLock && i.mem.autoSignInLock.at, 'lock kept'); assert.match(i.banner, /did not work/);
+    await sleep(800); const j = await info(); assert.equal(j.requests.length, 1); assert.equal(j.trustedClicks, 2);
+  },
+  async 'C: click works but nothing saved -> falls back to the one-click banner, no lock'() {
+    await start({ cred: null, trusted: 'ok' });
+    const i = await until(x => /one click/.test(x.banner || ''), 6000);
+    assert.match(i.banner, /Click to sign in/); assert.equal(i.trustedClicks, 1, 'only the release click'); assert.equal(i.requests.length, 0);
+    assert.ok(i.doneCalls >= 1, 'debugger released'); assert.equal(i.mem.autoSignInLock, undefined);
+    await click('!#x');
+  },
+  async 'C: debugger refused -> falls back to the one-click banner'() {
+    await start({ cred: null, trusted: 'fail', fill: { u: 'demo-user', p: SECRET } });
+    let i = await until(x => /one click/.test(x.banner || ''));
+    assert.match(i.banner, /Click to sign in/); assert.equal(i.requests.length, 0);
+    await click('!#go');
+    i = await until(x => x.done);
+    assert.equal(i.done, 'signed_in'); assert.equal(i.requests.length, 1);
+  },
   async 'B: Chrome gives nothing -> one click signs in with the filled values'() {
     await start({ cred: null, fill: { u: 'demo-user', p: SECRET } });
     let i = await until(x => x.credCalls.length && /one click/.test(x.banner || ''));
@@ -154,6 +201,7 @@ let failed = 0;
 for (const [name, fn] of Object.entries(scenarios)) {
   try { await fn(); console.log(`PASS ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}\n  ${e.message.split('\n').join('\n  ')}`); }
 }
+pumping = false; await sleep(100);
 pg.close(); await br.send('Target.closeTarget', { targetId }).catch(() => {}); br.close(); server.close();
 if (chrome) { chrome.kill(); await new Promise(r => setTimeout(r, 300)); fs.rmSync(profile, { recursive: true, force: true }); }
 console.log(failed ? `${failed} FAILED` : 'ALL PASS');

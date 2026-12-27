@@ -116,9 +116,50 @@ async function onHostMessage(msg) {
   if (msg.cmd !== 'ping') log(msg.cmd, args, res).catch(() => {});
 }
 
+/* Auto sign-in (extension/login.js): Chrome hands its saved password to the page only after a real click. A click sent
+ * through chrome.debugger counts as one, so the sign-in page asks for one here. Only for the top frame of a portal tab
+ * that is on the sign-in page (/), only mouse clicks at the given point, and the debugger is detached when the page is
+ * done (or after AUTO_DETACH_MS at the latest). Nothing is read from the page here. */
+const SIGNIN_URL = /^https:\/\/www\.mycleaners\.store\/(?:[?#].*)?$/, AUTO_DETACH_MS = 8000, ATTACH_TRIES = 12;
+const attached = new Map();   // tabId -> detach timer
+async function detachTab(tabId) {
+  clearTimeout(attached.get(tabId)); if (!attached.delete(tabId)) return;
+  try { await chrome.debugger.detach({ tabId }); } catch { /* already gone */ }
+}
+async function signInClick(sender, x, y) {
+  const tabId = sender.tab && sender.tab.id;
+  if (typeof tabId !== 'number' || sender.frameId !== 0 || !SIGNIN_URL.test(sender.url || '')) return { ok: false, code: 'not_signin_page' };
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 10000 || y > 10000) return { ok: false, code: 'bad_point' };
+  try {
+    if (!attached.has(tabId)) {
+      // Chrome refuses while the page holds another extension's frame (e.g. a password manager's pop-up while the
+      // sign-in page loads); such frames come and go, so try again for a few seconds.
+      for (let i = 0; ; i++) {
+        try { await chrome.debugger.attach({ tabId }, '1.3'); break; }
+        catch (e) { if (i >= ATTACH_TRIES - 1 || !/different extension/i.test(String(e && e.message))) throw e; await new Promise(r => setTimeout(r, 500)); }
+      }
+      attached.set(tabId, null);
+      // Input only reaches a page Chrome is painting: make it the tab in front of its window (the window itself is not
+      // raised) and let it behave as focused even if another app is in front.
+      try { await chrome.tabs.update(tabId, { active: true }); } catch { /* tab went away: the click fails below */ }
+      try { await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }); } catch { /* older Chrome */ }
+    }
+    clearTimeout(attached.get(tabId)); attached.set(tabId, setTimeout(() => detachTab(tabId), AUTO_DETACH_MS));
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+      await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+    return { ok: true };
+  } catch (e) {
+    await detachTab(tabId);
+    return { ok: false, code: 'debugger_failed', message: String(e && e.message || e).slice(0, 200) };
+  }
+}
+if (chrome.debugger) chrome.debugger.onDetach.addListener(src => { clearTimeout(attached.get(src.tabId)); attached.delete(src.tabId); });
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== chrome.runtime.id || !msg) return false;
   if (msg.type === 'mcq-hello') { connect(); return false; }
+  if (msg.type === 'mcq-signin-click') { signInClick(sender, msg.x, msg.y).then(reply); return true; }
+  if (msg.type === 'mcq-signin-done') { if (sender.tab) detachTab(sender.tab.id).then(() => reply({ ok: true })); else reply({ ok: false }); return true; }
   if (msg.type === 'mcq-print' && Array.isArray(msg.bills)) { printViaHelper(msg.bills).then(reply); return true; }
   if (msg.type === 'mcq-print-tags' && Array.isArray(msg.tags)) { tagsViaHelper(msg.tags).then(reply); return true; }
   return false;

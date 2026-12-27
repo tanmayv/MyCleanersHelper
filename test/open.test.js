@@ -98,6 +98,20 @@ test('open: already ok opens nothing; final codes are not waited on; timeout kee
   assert.equal(d.code, 'chrome_not_running'); assert.match(d.message, /Could not start Chrome \(tried open\)/); assert.equal(d.opened.waitedMs, 0, 'no waiting when nothing started');
 });
 
+test('open: a passing error while waiting does not end the wait; a lasting one does', async () => {
+  // Live run 2026-12-28: one "Network error talking to the portal" ended the wait after 48 s.
+  let r = rig(['not_signed_in', 'not_signed_in', 'error', 'not_signed_in', 'error', 'error', 'ok']);
+  let d = await Open.openAndWait(r.deps, 90);
+  assert.equal(d.code, 'ok', 'kept waiting through passing errors');
+  r = rig(['not_signed_in', 'error']);                     // the error never goes away
+  d = await Open.openAndWait(r.deps, 90);
+  assert.equal(d.code, 'error'); assert.equal(d.opened.waitedMs, (Open.TRANSIENT_MAX + 1) * Open.POLL_MS, 'gives up after a few errors in a row');
+  r = rig(['not_signed_in', 'error', 'not_signed_in', 'error']);
+  d = await Open.openAndWait(r.deps, 10);
+  assert.equal(d.code, 'not_signed_in', 'timing out on a passing error reports the state behind it');
+  assert.match(d.message, /^After 10 s: Still signed out/);
+});
+
 test('open: args', () => {
   assert.deepEqual(parse(['open']), { cmd: 'open', args: { wait: 90 }, json: false, help: false });
   assert.equal(parse(['open', '--wait', '600']).args.wait, 600);

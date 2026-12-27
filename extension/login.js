@@ -4,7 +4,9 @@
  *   which sends them to the portal's own login request. mcq never sees them.
  * - A banner counts down 3 s with Cancel; typing or clicking in the form also cancels.
  * - A: Chrome's own auto sign-in (navigator.credentials.get, mediation "silent") hands over the saved login.
- *   B: if Chrome gives nothing, the banner asks for one click; after that click Chrome releases the filled values.
+ *   C: else the background page sends a real click (chrome.debugger) so Chrome releases the login it filled in, then
+ *      presses the portal's Sign in button; the values are never read, only checked for "filled".
+ *   B: if that is not possible, the banner asks for one click; after that click Chrome releases the filled values.
  * - One try: a lock is stored before the form is submitted and kept on failure; it is cleared by a successful
  *   sign-in (any /store page) or by a tab opened by `mcq open` (#mcq-open). No retry loop, so no lockout.
  * - The "Auto sign-in" switch in the panel's ⚙ menu (storage key autoSignIn, default on) turns it off. */
@@ -31,7 +33,7 @@
     .b.err{background:#7f1d1d}button{font:inherit;border:0;border-radius:6px;padding:5px 10px;cursor:pointer;background:#e2e8f0;color:#0f172a}
     button.go{background:#16a34a;color:#fff}.hide{display:none}`;
 
-  /* ctx: { doc, win, storage, credentials, lang(): 'en'|'hi', texts: I18N, delayMs?, resultMs?, findMs?, onState?(state, detail) }
+  /* ctx: { doc, win, storage, credentials, trusted?: { click(x, y) -> {ok}, done() }, texts: I18N, delayMs?, resultMs?, findMs?, fillMs?, onState?(state, detail) }
    * Returns a promise for the final state (tests): off | not_login | locked | cancelled | signed_in | failed | no_fill | timeout. */
   async function install(ctx) {
     const doc = ctx.doc, win = ctx.win, delay = ctx.delayMs ?? DELAY_MS, resultMs = ctx.resultMs ?? RESULT_MS;
@@ -81,14 +83,8 @@
       let submitting = false;
       $('x').onclick = () => { close(); finish('cancelled'); };
 
-      async function submit(user, pass) {
-        submitting = true; stopWatch();
-        await ctx.storage.set({ [LOCK]: { at: Date.now() } });          // before submitting: a reload never retries
-        setValue(f.user, user); setValue(f.pw, pass);
-        user = pass = null;                                              // nothing kept
-        show(t().signInBusy, { cancel: false });
-        const alertsBefore = new Set(doc.querySelectorAll('[role="alert"]'));
-        f.form.requestSubmit();
+      // Wait for the portal's answer: a /store page (or the form going away) is success, a new alert is failure.
+      async function result(alertsBefore) {
         const r = await waitFor(() => {
           if (signedInPath(win.location.pathname) || !f.form.isConnected) return { ok: true };
           const a = [...doc.querySelectorAll('[role="alert"]')].find(x => !alertsBefore.has(x) && x.textContent.trim());
@@ -100,12 +96,57 @@
         finish(r ? 'failed' : 'timeout');
       }
 
+      async function submit(user, pass) {
+        submitting = true; stopWatch();
+        await ctx.storage.set({ [LOCK]: { at: Date.now() } });          // before submitting: a reload never retries
+        setValue(f.user, user); setValue(f.pw, pass);
+        user = pass = null;                                              // nothing kept
+        show(t().signInBusy, { cancel: false });
+        const alertsBefore = new Set(doc.querySelectorAll('[role="alert"]'));
+        f.form.requestSubmit();
+        return result(alertsBefore);
+      }
+
+      /* C: a real click (sent by the background page through chrome.debugger) makes Chrome release the login it filled
+       * in; a second one presses the portal's own Sign in button. The values are never read here: only "filled or not".
+       * Returns false (nothing submitted) so B can take over. */
+      async function trustedSignIn() {
+        const T = ctx.trusted, btn = f.form.querySelector('button[type="submit"]');
+        // Why C did not sign in (no values, only a reason), for `mcq` diagnostics and support.
+        const why = async reason => { await ctx.storage.set({ autoSignInLast: { at: Date.now(), path: 'C', reason, vis: doc.visibilityState } }); return false; };
+        if (!T) return false;
+        if (!btn) return why('no_button');
+        const mid = el => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; };
+        const filled = () => !!(f.user.value && f.pw.value);
+        try {
+          stopWatch();
+          show(t().signInBusy, { cancel: false });
+          if (!filled()) {
+            const p = mid($('m'));                                         // the banner's own text: clicking it does nothing
+            const r = await T.click(p.x, p.y);
+            if (!r || !r.ok) return why('click_' + (r && r.code || 'no_answer') + (r && r.message ? ': ' + r.message : ''));
+            if (!(await waitFor(filled, ctx.fillMs ?? 2000))) return why('no_fill');
+          }
+          if (done) return true;
+          submitting = true;
+          await ctx.storage.set({ [LOCK]: { at: Date.now() } });          // before submitting: a reload never retries
+          const alertsBefore = new Set(doc.querySelectorAll('[role="alert"]'));
+          const p = mid(btn), r = await T.click(p.x, p.y);
+          if (!r || !r.ok) { submitting = false; await ctx.storage.set({ [LOCK]: null }); return why('submit_click_' + (r && r.code || 'no_answer')); }
+          await ctx.storage.set({ autoSignInLast: { at: Date.now(), path: 'C', reason: 'submitted', vis: doc.visibilityState } });
+          await result(alertsBefore);
+          return true;
+        } finally { try { await T.done(); } catch { /* service worker restarted: it detaches by itself */ } }
+      }
+
       async function tryNow() {
         if (done) return;
         let cred = null;
         try { cred = await ctx.credentials.get({ password: true, mediation: 'silent' }); } catch { cred = null; }
         if (done) return;
         if (cred && cred.type === 'password' && cred.id && cred.password) return submit(cred.id, cred.password);
+        if (await trustedSignIn()) return;
+        if (done) return;
         // B: one click from a person lets Chrome hand the filled values to the page.
         stopWatch();
         show(t().signInClick, { go: t().signInGo });

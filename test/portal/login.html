@@ -11,7 +11,7 @@
 <script src="/extension/login.js"></script>
 <script>
   const USER = 'demo-user', PASS = 'demo-pass-123';
-  let st, requests, credCalls, mem, logs;
+  let st, requests, credCalls, mem, logs, clicks = [], doneCalls = 0;
   // console is watched: no credential value may ever be logged.
   for (const k of ['log', 'info', 'warn', 'error', 'debug']) { const o = console[k].bind(console); console[k] = (...a) => { logs.push(a.map(String).join(' ')); o(...a); }; }
 
@@ -47,6 +47,19 @@
     history.replaceState(null, '', (o.path || '/') + (o.hash || ''));
     render();
     if (o.fill) { document.getElementById('u').value = o.fill.u; document.getElementById('p').value = o.fill.p; }   // what Chrome shows after a click
+    // Like Chrome: a saved login it filled in reaches the page (with input events) only after a real (trusted) gesture.
+    if (window.__gesture) document.removeEventListener('pointerdown', window.__gesture, true);
+    window.__gesture = o.fillOnGesture ? e => {
+      if (!e.isTrusted || window.__released) return; window.__released = true;
+      for (const [id, v] of [['u', USER], ['p', o.fillOnGesture === 'wrong' ? 'nope' : PASS]]) { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }
+    } : null;
+    window.__released = false;
+    if (window.__gesture) document.addEventListener('pointerdown', window.__gesture, true);
+    // The extension's background page (chrome.debugger): each click request is carried out by the test runner as a
+    // real CDP click (window.__takeClicks / __clicked). o.trusted: 'ok' | 'fail' | undefined (no debugger at all).
+    clicks = []; doneCalls = 0;
+    const trusted = o.trusted === 'fail' ? { click: async () => ({ ok: false, code: 'debugger_failed' }), done: async () => { doneCalls++; } }
+      : o.trusted === 'ok' ? { click: (x, y) => new Promise(r => clicks.push({ x, y, r, taken: false })), done: async () => { doneCalls++; } } : undefined;
     const credentials = { get: async opts => {
       credCalls.push({ at: performance.now(), opts: JSON.stringify(opts) });
       if (o.cred === 'throw') throw new Error('NotAllowedError');
@@ -57,12 +70,14 @@
     const states = [];
     const t0 = performance.now();
     window.__done = null;
-    window.__p = MCQLogin.install({ doc: document, win: window, storage: storage(), credentials, texts: MCQI18N, delayMs: o.delayMs ?? 300, resultMs: 2000, findMs: 500, watchMs: 5000,
+    window.__p = MCQLogin.install({ doc: document, win: window, storage: storage(), credentials, trusted, texts: MCQI18N, fillMs: 1500, delayMs: o.delayMs ?? 300, resultMs: 2000, findMs: 500, watchMs: 5000,
       onState: s => states.push(s) }).then(s => { window.__done = s; });
     window.__info = () => ({ done: window.__done, requests, credCalls: credCalls.map(c => ({ afterMs: Math.round(c.at - t0), opts: c.opts })), mem, path: location.pathname, hash: location.hash,
-      banner: bannerText(), logs, states });
+      banner: bannerText(), logs, states, trustedClicks: clicks.length, doneCalls, released: window.__released });
     return true;
   };
+  window.__takeClicks = () => clicks.filter(c => !c.taken).map(c => { c.taken = true; return { i: clicks.indexOf(c), x: c.x, y: c.y }; });
+  window.__clicked = i => { clicks[i].r({ ok: true }); return true; };
   function bannerText() { const h = document.querySelector('mcq-signin'); return h ? h.shadowRoot.querySelector('.b').innerText : null; }
   // Centre of an element (inside the banner's shadow root with '!' prefix), for trusted CDP input.
   window.rect = sel => {
