@@ -27,6 +27,16 @@ const ERROR_CODES = {
   bad_target: 'Unknown --to value.',
   transition_not_allowed: 'The portal does not allow that status change for this order now (see allowed in list/find).',
   empty_plan: 'Nothing would change.',
+  bad_express: 'new orders: express must be yes/no; express_percent is 0..100 in 0.1 steps and needs express.',
+  express_no_markup: 'Warning only: express is on without an express percent (earlier due date, no charge).',
+  express_due_late: 'Warning only: an express order is due later than a normal order would be.',
+  bad_discount: 'new orders: discount percent/amount/final total is out of range or malformed.',
+  discount_conflict: 'new orders: more than one of discount_percent, discount_amount, final_total.',
+  discount_not_exact: 'new orders: no discount in 0.1% steps gives exactly that total; nearestPaise lists the reachable totals around it.',
+  bad_pay: 'new orders: pay must be later, full or rupees.',
+  pay_exceeds_total: 'new orders: the amount paid now is above the order total.',
+  bad_delivery: 'new orders: delivery must be pickup or home.',
+  bad_address: 'new orders: home delivery needs "line1|city|pincode" (6-digit pincode); address only with home delivery.',
   already_cancelled: 'cancel: the order is already cancelled (skipped).',
   has_payments: 'cancel: the order has a payment recorded; mcq never cancels paid orders (cancel it in the portal).',
   order_changed: 'cancel: the order changed between the plan and the cancel request; run the dry run again.',
@@ -190,8 +200,10 @@ const COMMANDS = {
     examples: ['mcq schema new-order', 'mcq schema import-orders'],
   },
   'new-order': {
-    summary: 'Create one order (store walk-in, pay later), as the portal\'s New Order screen does. DRY RUN unless --confirm.',
-    usage: 'mcq new-order --challan C --name N --phone P --item KEY=QTY [--item KEY=KGkg:PIECES ...] [--notes T] [--due YYYY-MM-DD] [--dry-run|--confirm] [--json]\n' +
+    summary: 'Create one store walk-in order, as the portal\'s New Order screen does, with optional express, discount, payment now and home delivery. DRY RUN unless --confirm.',
+    usage: 'mcq new-order --challan C --name N --phone P --item KEY=QTY [--item KEY=KGkg:PIECES ...] [--notes T] [--due YYYY-MM-DD]\n' +
+      '    [--express [--express-percent N]] [--discount-percent N | --discount-amount RS | --final-total RS] [--discount-reason T]\n' +
+      '    [--pay later|full|RS] [--method cash|upi] [--home-delivery --address "line1|city|pincode"] [--dry-run|--confirm] [--json]\n' +
       'mcq new-order --input \'<order JSON>\'|@order.json|- [--dry-run|--confirm] [--json]',
     flags: [
       { flag: '--challan', value: 'C', desc: 'Challan (slip) number, max 40 chars. Refused if any portal order already has it (leading zeros ignored).' },
@@ -200,23 +212,37 @@ const COMMANDS = {
       { flag: '--item', value: 'SPEC', desc: 'Repeat per line item: KEY=QTY, or KEY=KGkg:PIECES for per-kg items. KEY from mcq items; unknown keys are refused with suggestions.' },
       { flag: '--notes', value: 'T', desc: 'Order notes, max 500 chars.' },
       { flag: '--due', value: 'DATE', desc: 'Due date YYYY-MM-DD (India), today..+90 days; default today + 3, like the portal.' },
+      { flag: '--express', value: null, desc: 'Express delivery: due tomorrow unless --due is given, like the portal\'s Express toggle.' },
+      { flag: '--express-percent', value: 'N', desc: 'Express charge, % of (subtotal - discount), 0..100 in 0.1 steps. Needs --express.' },
+      { flag: '--discount-percent', value: 'N', desc: 'Discount, % of the subtotal, 0..100 in 0.1 steps (the portal\'s discount is a percent).' },
+      { flag: '--discount-amount', value: 'RS', desc: 'Rupees off. Converted to the portal\'s percent so the total is exactly subtotal minus this, after the portal\'s rupee rounding; refused (discount_not_exact) with the nearest totals when no 0.1% step gives it.' },
+      { flag: '--final-total', value: 'RS', desc: 'Whole rupees the customer pays in total (express and GST included); the discount percent is worked out to give exactly this, else discount_not_exact.' },
+      { flag: '--discount-reason', value: 'T', desc: 'Reason shown with the discount (max 200 chars). Needs a discount.' },
+      { flag: '--pay', value: 'P', desc: 'Payment now: later (default), full, or rupees (partial, at most the total).' },
+      { flag: '--method', value: 'M', desc: 'cash or upi; required when --pay is full or an amount.' },
+      { flag: '--home-delivery', value: null, desc: 'Home delivery instead of store pickup; needs --address.' },
+      { flag: '--address', value: 'A', desc: '"line1|city|pincode" or "line1|line2|city|pincode" (6-digit pincode).' },
       { flag: '--input', value: 'JSON', desc: 'The whole order as JSON (see mcq schema new-order): inline, @file, or - for stdin. Not combined with the flags above.' },
       { flag: '--dry-run', value: null, desc: 'Default: check against the live price list, challans and customers and show the totals; creates nothing.' },
       { flag: '--confirm', value: null, desc: 'Create the order.' },
     ],
     output: 'dry run: { dryRun: true, store: { storeName, storeCode }, totals, rows: [ROW] }\n' +
       'confirm: { dryRun: false, refused, created, failed, totals, rows: [ROW], results: [RESULT] }\n' +
-      'totals: { rows, valid, invalid, pieces, subtotalPaise }\n' +
-      'ROW: { row, challan, status: "ok"|"invalid", customer: { name, phone, existing }, due, notes, lines: [{ item, name, qty | kg, pieces, unitPaise, amountPaise }], pieces, subtotalPaise, errors: [{ code, message, field?, suggestions? }], warnings: [{ code, message }] }\n' +
+      'totals: { rows, valid, invalid, pieces, subtotalPaise, totalPaise, paidNowPaise }\n' +
+      'ROW: { row, challan, status: "ok"|"invalid", customer: { name, phone, existing }, due, notes, lines: [{ item, name, qty | kg, pieces, unitPaise, amountPaise }], pieces, subtotalPaise, extras: EXTRAS, bill: BILL, errors: [{ code, message, field?, suggestions?, nearestPaise? }], warnings: [{ code, message }] }\n' +
+      'EXTRAS: { express, expressPercent, discountPercent, discountReason, discountFrom: { discount_amount|final_total, totalPaise }|null, pay: "pay_later"|"paid_full"|"partial", method, delivery: "pickup"|"home", address }\n' +
+      'BILL (the portal\'s formula): { subtotalPaise, discountPercent, discountPaise, expressPercent, expressFeePaise, taxablePaise, gstPaise, grossPaise, totalPaise, paidNowPaise, balancePaise }\n' +
       'RESULT: { row, challan, result: "created"|"invalid"|"failed"|"not_run", orderId?, orderCode?, totalPaise?, subtotalPaise?, error? }',
     notes: [
       'Always run without --confirm first; only confirm what the user asked for.',
       'Exit 0: everything valid (dry run) or created (confirm). Exit 1: some row invalid or failed; the rows/results say which (nothing is created when any row is invalid).',
-      'The order is pay-later at the store (no payment, no discount, no express); record payments later with mcq apply.',
+      'Totals follow the portal: discount % of subtotal, express % of (subtotal - discount), GST per the store, total rounded to the rupee. The bill is locked when the order is created (the portal refuses later changes), so set express, discount and payment here.',
+      'existing: false only means the store\'s customer list does not have the phone; the portal may still reuse a customer it knows by that phone (with its own name).',
       'Each create has an Idempotency-Key from the store, challan and content, and the challan is checked again just before the write, so a re-run creates nothing new.',
     ],
     examples: [
       'mcq new-order --challan 1201 --name Asha --phone 9800000001 --item steam_ironing/men/shirt=3 --item laundry/laundry/wash-and-fold=2.5kg:12',
+      'mcq new-order --challan 1202 --name Asha --phone 9800000001 --item steam_ironing/men/shirt=3 --express --express-percent 25 --final-total 100 --pay full --method upi',
       'mcq new-order --input @order.json --json',
       'mcq new-order --input @order.json --confirm --json',
     ],
@@ -225,7 +251,7 @@ const COMMANDS = {
     summary: 'Create many orders from a JSON or CSV file (max 200). Every row is checked first. DRY RUN unless --confirm.',
     usage: 'mcq import-orders --file orders.json|orders.csv [--format json|csv] [--continue-on-error] [--dry-run|--confirm] [--json]',
     flags: [
-      { flag: '--file', value: 'F', desc: 'JSON: an array of orders or { "orders": [...] } (mcq schema import-orders). CSV: header challan,name,phone,items[,notes][,due]; one order per line; items "KEY=QTY;KEY=KGkg:PIECES". - reads stdin (needs --format).' },
+      { flag: '--file', value: 'F', desc: 'JSON: an array of orders or { "orders": [...] } (mcq schema import-orders). CSV: header challan,name,phone,items[,notes][,due] plus optional express,express_percent,discount_percent,discount_amount,final_total,discount_reason,pay,method,delivery,address (same values as the new-order flags); one order per line; items "KEY=QTY;KEY=KGkg:PIECES". - reads stdin (needs --format).' },
       { flag: '--format', value: 'X', desc: 'json or csv; default from the file extension.' },
       { flag: '--continue-on-error', value: null, desc: 'With --confirm: create the valid rows even if others are invalid, and keep going after a failed create. Without it nothing is created if any row is invalid, and the run stops at the first failure.' },
       { flag: '--dry-run', value: null, desc: 'Default: check all rows against the live price list, challans and customers and show totals; creates nothing.' },

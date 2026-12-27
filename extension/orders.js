@@ -21,7 +21,10 @@
   const SERVICES = ['laundry', 'dry_cleaning', 'steam_ironing'];
   // The portal's order of service types (bundle constant) for serviceTypes[].
   const SERVICE_ORDER = ['laundry', 'dry_cleaning', 'steam_ironing', 'starch', 'home_cleaning', 'custom'];
-  const ROW_FIELDS = ['challan', 'name', 'phone', 'items', 'notes', 'due'];
+  const ROW_FIELDS = ['challan', 'name', 'phone', 'items', 'notes', 'due',
+    'express', 'express_percent', 'discount_percent', 'discount_amount', 'final_total', 'discount_reason', 'pay', 'method', 'delivery', 'address'];
+  const MAX_REASON = 200, MAX_ADDR = 120;
+  const EXPRESS_DUE_DAYS = 1;       // the portal's Express toggle: due tomorrow (18:00)
   const LINE_FIELDS = ['item', 'qty', 'kg', 'pieces'];
 
   const err = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
@@ -128,7 +131,124 @@
     return errors.length ? { errors } : { line };
   }
 
-  /* checkRows(rawRows, cat, { now }) -> [{ row, challan, name, phone, notes, due, lines, subtotalPaise, pieces, errors, warnings }]
+  /* ---------- Money: the portal's New Order totals (Extras & Payment step), in paise ----------
+   * Read from the portal bundle (Dec 2026): discount = round(subtotal x d%), base = subtotal - discount,
+   * express fee = round(base x e%) when express is on, taxable = base + fee; GST 18%: none, inclusive (gst = round(18 x
+   * taxable / 118), gross = taxable) or exclusive (gst = round(18 x taxable / 100), gross = taxable + gst); total = gross
+   * rounded to the nearest rupee (100 x Math.round(p / 100)). Paid now: the total (paid_full), the amount (partial,
+   * at most the total) or 0. Percent inputs are 0..100 in steps of 0.1, as the portal's inputs allow. */
+  const roundRupee = p => (!Number.isFinite(p) || p <= 0 ? 0 : 100 * Math.round(p / 100));
+  const PCT_STEPS = 1000;                                   // 0.0 .. 100.0 in 0.1 steps
+  function bill(subtotalPaise, o = {}) {
+    const d = Math.min(100, Math.max(0, Number(o.discountPercent) || 0));
+    const discountPaise = Math.round(subtotalPaise * d / 100), base = Math.max(0, subtotalPaise - discountPaise);
+    const e = o.express ? Math.max(0, Number(o.expressPercent) || 0) : 0, expressFeePaise = Math.round(base * e / 100), taxablePaise = base + expressFeePaise;
+    let gstPaise = 0, gross = taxablePaise;
+    if (o.gstMode === 'inclusive') gstPaise = Math.round(18 * taxablePaise / 118);
+    else if (o.gstMode === 'exclusive') { gstPaise = Math.round(18 * taxablePaise / 100); gross = taxablePaise + gstPaise; }
+    const totalPaise = roundRupee(gross), grossPaise = gross;
+    const paid = o.payMode === 'paid_full' ? totalPaise : o.payMode === 'partial' ? Math.max(0, o.paidNowPaise | 0) : 0;
+    const paidNowPaise = Math.min(totalPaise, paid);
+    return { subtotalPaise, discountPercent: d, discountPaise, expressPercent: e, expressFeePaise, taxablePaise, gstPaise, grossPaise, totalPaise, paidNowPaise, balancePaise: Math.max(0, totalPaise - paidNowPaise) };
+  }
+  /* The discount percent (0.1 steps) whose portal total is exactly targetPaise. Of several, the one whose total before
+   * rounding is closest to the target (so the printed discount looks like the agreed one), or with wantDiscountPaise the
+   * one whose discount is closest to it. null plus the nearest reachable totals otherwise. */
+  function discountFor(subtotalPaise, targetPaise, o = {}, wantDiscountPaise) {
+    let best = null; const reach = new Set();
+    const score = b => (wantDiscountPaise == null ? Math.abs(b.grossPaise - targetPaise) : Math.abs(b.discountPaise - wantDiscountPaise));
+    for (let t = 0; t <= PCT_STEPS; t++) {
+      const d = t / 10, b = bill(subtotalPaise, { ...o, discountPercent: d });
+      reach.add(b.totalPaise);
+      if (b.totalPaise === targetPaise && (!best || score(b) < score(best.bill))) best = { percent: d, bill: b };
+    }
+    if (best) return best;
+    const all = [...reach].sort((a, b) => a - b), below = all.filter(x => x < targetPaise).pop(), above = all.find(x => x > targetPaise);
+    return { percent: null, nearest: [below, above].filter(x => x != null) };
+  }
+  const RUPEES_RE = /^\d+(\.\d{1,2})?$/;
+  const toPaise = v => { const s = typeof v === 'number' ? String(v) : String(v == null ? '' : v).trim(); return RUPEES_RE.test(s) ? Math.round(parseFloat(s) * 100) : null; };
+  const pctOk = v => isNum(v) && v >= 0 && v <= 100 && Math.abs(Math.round(v * 10) - v * 10) < 1e-9;
+  const bool = v => (v === true || v === false ? v : v == null || v === '' ? null : /^(yes|y|true|1)$/i.test(String(v).trim()) ? true : /^(no|n|false|0)$/i.test(String(v).trim()) ? false : undefined);
+
+  /* Extras of one row (express, discount, payment, delivery), after its lines and subtotal are known. Adds errors and
+   * warnings to r and sets r.extras + r.bill. gstMode: the store's (none unless inclusive/exclusive). */
+  function checkExtras(r, raw, gstMode, today) {
+    const E = (code, msg, f) => r.errors.push(err(code, msg, f)), W = (code, msg, f) => r.warnings.push(err(code, msg, f));
+    const x = { express: false, expressPercent: 0, discountPercent: 0, discountReason: '', payMode: 'pay_later', method: null, paidNowPaise: 0, delivery: 'pickup', address: null, discountFrom: null };
+    const ex = bool(raw.express);
+    if (ex === undefined) E('bad_express', 'express must be yes/no (true/false)', 'express');
+    x.express = !!ex;
+    if (raw.express_percent != null && raw.express_percent !== '') {
+      const e = num(raw.express_percent);
+      if (!x.express) E('bad_express', 'express_percent needs express: yes', 'express_percent');
+      else if (!pctOk(e)) E('bad_express', 'express_percent must be 0..100 in steps of 0.1', 'express_percent');
+      else x.expressPercent = e;
+    } else if (x.express) W('express_no_markup', 'express is on with no express_percent: the due date is earlier but no express charge is added', 'express_percent');
+    const given = ['discount_percent', 'discount_amount', 'final_total'].filter(k => raw[k] != null && raw[k] !== '');
+    if (given.length > 1) E('discount_conflict', `give only one of discount_percent, discount_amount, final_total (got ${given.join(', ')})`, given[1]);
+    const g = { express: x.express, expressPercent: x.expressPercent, gstMode };
+    const plain = bill(r.subtotalPaise, g);
+    if (given.length === 1 && r.subtotalPaise > 0 && !r.errors.some(e => e.code === 'bad_express' || e.code === 'discount_conflict')) {
+      const k = given[0];
+      if (k === 'discount_percent') {
+        const d = num(raw.discount_percent);
+        if (!pctOk(d)) E('bad_discount', 'discount_percent must be 0..100 in steps of 0.1', k); else x.discountPercent = d;
+      } else {
+        const want = toPaise(raw[k]);
+        if (want == null) E('bad_discount', `${k} must be rupees with up to 2 decimals`, k);
+        else if (k === 'final_total' && want % 100) E('bad_discount', 'final_total must be whole rupees (the portal rounds totals to the rupee)', k);
+        else if (k === 'final_total' && want > plain.totalPaise) E('bad_discount', `final_total ${Core.rs(want)} is above the total without discount (${Core.rs(plain.totalPaise)}); use express for a charge`, k);
+        else if (k === 'discount_amount' && (want <= 0 || want > r.subtotalPaise)) E('bad_discount', `discount_amount must be more than 0 and at most the subtotal ${Core.rs(r.subtotalPaise)}`, k);
+        else {
+          // discount_amount: the total with exactly that much off (portal rounding), then the percent that gives it.
+          const target = k === 'final_total' ? want : bill(r.subtotalPaise - want, g).totalPaise;
+          const hit = discountFor(r.subtotalPaise, target, g, k === 'discount_amount' ? want : undefined);
+          if (hit.percent == null) r.errors.push({ ...err('discount_not_exact', `no discount in 0.1% steps gives a total of exactly ${Core.rs(target)}; nearest totals: ${hit.nearest.map(Core.rs).join(', ')}`, k), nearestPaise: hit.nearest });
+          else { x.discountPercent = hit.percent; x.discountFrom = { [k]: want, totalPaise: target }; }
+        }
+      }
+    }
+    const reason = raw.discount_reason == null ? '' : String(raw.discount_reason).trim();
+    if (reason) {
+      if (reason.length > MAX_REASON || hasCtl(reason)) E('bad_field', `discount_reason: at most ${MAX_REASON} characters, no control characters`, 'discount_reason');
+      else if (!given.length) E('bad_discount', 'discount_reason needs a discount', 'discount_reason');
+      else x.discountReason = reason;
+    }
+    // Payment now: later (default), full, or rupees (partial).
+    const pay = raw.pay == null || raw.pay === '' ? 'later' : String(raw.pay).trim().toLowerCase();
+    const method = raw.method == null || raw.method === '' ? null : String(raw.method).trim().toLowerCase();
+    let partialPaise = null;
+    if (pay === 'full') x.payMode = 'paid_full';
+    else if (pay !== 'later') { partialPaise = toPaise(pay); if (partialPaise == null || partialPaise <= 0) E('bad_pay', 'pay must be later, full or rupees with up to 2 decimals', 'pay'); else x.payMode = 'partial'; }
+    if (r.errors.some(e => e.code === 'bad_pay')) { /* the method is checked once pay is right */ }
+    else if (method != null && !['cash', 'upi'].includes(method)) E('bad_method', 'method must be cash or upi', 'method');
+    else if (x.payMode !== 'pay_later' && !method) E('bad_method', 'paying now needs method cash or upi', 'method');
+    else if (x.payMode === 'pay_later' && method) E('bad_method', 'method given but pay is later', 'method');
+    else x.method = method;
+    // Delivery: store pickup (default) or home delivery with an address "line1|city|pincode" or "line1|line2|city|pincode".
+    const del = raw.delivery == null || raw.delivery === '' ? 'pickup' : String(raw.delivery).trim().toLowerCase();
+    if (!['pickup', 'home'].includes(del)) E('bad_delivery', 'delivery must be pickup or home', 'delivery');
+    else x.delivery = del;
+    if (raw.address != null && raw.address !== '') {
+      const a = raw.address, parts = typeof a === 'string' ? a.split('|').map(t => t.trim()) : null;
+      const ad = parts ? (parts.length === 3 ? { line1: parts[0], city: parts[1], postalCode: parts[2] } : parts.length === 4 ? { line1: parts[0], line2: parts[1], city: parts[2], postalCode: parts[3] } : null)
+        : a && typeof a === 'object' && !Array.isArray(a) ? { line1: String(a.line1 || '').trim(), ...(a.line2 ? { line2: String(a.line2).trim() } : {}), city: String(a.city || '').trim(), postalCode: String(a.postalCode || '').trim() } : null;
+      if (x.delivery !== 'home') E('bad_address', 'address is only for delivery: home', 'address');
+      else if (!ad || !ad.line1 || !ad.city || !/^\d{6}$/.test(ad.postalCode) || Object.values(ad).some(v => v.length > MAX_ADDR || hasCtl(v))) E('bad_address', 'address must be "line1|city|pincode" or "line1|line2|city|pincode" (6-digit pincode)', 'address');
+      else x.address = ad;
+    } else if (x.delivery === 'home') E('bad_address', 'delivery: home needs an address', 'address');
+    // Express moves the default due date to tomorrow, as the portal's toggle does.
+    if (x.express && !raw.due && r.due) r.due = addDays(today, EXPRESS_DUE_DAYS);
+    else if (x.express && r.due > addDays(today, DEFAULT_DUE_DAYS)) W('express_due_late', `express order due ${r.due}, later than a normal order (${addDays(today, DEFAULT_DUE_DAYS)})`, 'due');
+    const b = bill(r.subtotalPaise, { ...g, discountPercent: x.discountPercent, payMode: x.payMode, paidNowPaise: partialPaise || 0 });
+    if (x.payMode === 'partial' && partialPaise > b.totalPaise) E('pay_exceeds_total', `pay ${Core.rs(partialPaise)} is above the total ${Core.rs(b.totalPaise)}`, 'pay');
+    else if (x.payMode === 'partial' && partialPaise === b.totalPaise) x.payMode = 'paid_full';
+    x.paidNowPaise = b.paidNowPaise;
+    r.extras = x; r.bill = b;
+  }
+
+  /* checkRows(rawRows, cat, { now, gstMode }) -> [{ row, challan, name, phone, notes, due, lines, subtotalPaise, pieces, extras, bill, errors, warnings }]
    * Static and pricelist checks, plus duplicate challans inside the input. Portal state (existing challans, customers)
    * is applied by applyPortal(). */
   function checkRows(rawRows, cat, opts) {
@@ -137,7 +257,7 @@
     if (rawRows.length > MAX_ROWS) throw new McqError('too_many_rows', `At most ${MAX_ROWS} orders per import`);
     const today = istDate(now), seen = new Map();
     return rawRows.map((raw, i) => {
-      const r = { row: i + 1, challan: '', name: '', phone: '', notes: '', due: '', lines: [], subtotalPaise: 0, pieces: 0, errors: [], warnings: [] };
+      const r = { row: i + 1, challan: '', name: '', phone: '', notes: '', due: '', lines: [], subtotalPaise: 0, pieces: 0, extras: null, bill: null, errors: [], warnings: [] };
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { r.errors.push(err('bad_row', 'An order must be an object')); return r; }
       for (const k of Object.keys(raw)) if (!ROW_FIELDS.includes(k)) r.errors.push(err('unknown_field', `Unknown field "${k}"`, k));
       const str = (k, max) => {
@@ -181,6 +301,7 @@
         r.subtotalPaise = r.lines.reduce((s, l) => s + l.amountPaise, 0);
         r.pieces = r.lines.reduce((s, l) => s + (l.pricingType === 'fixed' ? l.qty : l.pieces), 0);
       }
+      checkExtras(r, raw, opts && opts.gstMode, today);
       return r;
     });
   }
@@ -210,9 +331,10 @@
   }
 
   /* ---------- Request ---------- */
-  // The POST /orders/walk-in body, field for field as the portal's New Order screen sends it for a store walk-in with
-  // pay-later and no discount/express. store: { gstMode }.
+  // The POST /orders/walk-in body, field for field as the portal's New Order screen sends it for a store walk-in
+  // (express, discount, payment now and home delivery as on its Extras & Payment step). store: { gstMode }.
   function body(r, store) {
+    const x = r.extras || { express: false, expressPercent: 0, discountPercent: 0, discountReason: '', payMode: 'pay_later', method: null, paidNowPaise: 0, delivery: 'pickup', address: null };
     const services = SERVICE_ORDER.filter(s => r.lines.some(l => l.service === s));
     const b = {
       items: r.lines.map(l => l.pricingType === 'variable'
@@ -226,9 +348,11 @@
       serviceTypes: services,
       serviceType: services[0],
       walkInCustomer: { name: r.customer ? r.customer.name : r.name, phone: r.phone },
-      deliveryPreference: 'pickup',
-      express: { enabled: false },
-      payment: { method: 'cash', mode: 'pay_later' },
+      deliveryPreference: x.delivery === 'home' ? 'delivery' : 'pickup',
+      ...(x.delivery === 'home' ? { deliveryAddress: { line1: x.address.line1, ...(x.address.line2 ? { line2: x.address.line2 } : {}), city: x.address.city, postalCode: x.address.postalCode } } : {}),
+      express: x.express ? { enabled: true, percent: x.expressPercent, promisedDeliveryAt: dueIso(r.due) } : { enabled: false },
+      ...(x.discountPercent > 0 ? { discount: { percent: x.discountPercent, ...(x.discountReason ? { reason: x.discountReason } : {}) } } : {}),
+      payment: { method: x.method || 'cash', mode: x.payMode, ...(x.payMode === 'partial' ? { paidNowInPaise: x.paidNowPaise } : {}) },
     };
     if (store && (store.gstMode === 'inclusive' || store.gstMode === 'exclusive')) b.gstMode = store.gstMode;
     if (r.notes) b.notes = r.notes;
@@ -247,12 +371,16 @@
       customer: r.customer ? { name: r.customer.name, phone: Core.phoneShow(r.phone), existing: !!r.customer.existing } : (r.phone ? { name: r.name, phone: Core.phoneShow(r.phone), existing: null } : null),
       due: r.due || null, notes: r.notes || null,
       lines: r.lines.map(l => ({ item: l.key, name: l.name, ...(l.pricingType === 'fixed' ? { qty: l.qty } : { kg: l.kg, pieces: l.pieces }), unitPaise: l.unitPaise, amountPaise: l.amountPaise })),
-      pieces: r.pieces, subtotalPaise: r.subtotalPaise, errors: r.errors, warnings: r.warnings,
+      pieces: r.pieces, subtotalPaise: r.subtotalPaise,
+      extras: r.extras ? { express: r.extras.express, expressPercent: r.extras.expressPercent, discountPercent: r.extras.discountPercent, discountReason: r.extras.discountReason || null,
+        discountFrom: r.extras.discountFrom, pay: r.extras.payMode, method: r.extras.method, delivery: r.extras.delivery, address: r.extras.address } : null,
+      bill: r.bill, errors: r.errors, warnings: r.warnings,
     };
   }
   function totals(rows) {
     const ok = rows.filter(r => !r.errors.length);
-    return { rows: rows.length, valid: ok.length, invalid: rows.length - ok.length, pieces: ok.reduce((s, r) => s + r.pieces, 0), subtotalPaise: ok.reduce((s, r) => s + r.subtotalPaise, 0) };
+    return { rows: rows.length, valid: ok.length, invalid: rows.length - ok.length, pieces: ok.reduce((s, r) => s + r.pieces, 0), subtotalPaise: ok.reduce((s, r) => s + r.subtotalPaise, 0),
+      totalPaise: ok.reduce((s, r) => s + (r.bill ? r.bill.totalPaise : r.subtotalPaise), 0), paidNowPaise: ok.reduce((s, r) => s + (r.bill ? r.bill.paidNowPaise : 0), 0) };
   }
 
   /* ---------- Execute ---------- */
@@ -304,15 +432,27 @@
         phone: { type: 'string', description: '10-digit Indian mobile; +91 / leading 0 and spaces are accepted.' },
         items: { type: 'array', minItems: 1, maxItems: MAX_LINES, items: line, description: 'Each item at most once.' },
         notes: { type: 'string', maxLength: MAX_NOTES },
-        due: { type: 'string', format: 'date', description: `Due date YYYY-MM-DD (India), today..+${MAX_DUE_DAYS} days. Default: today + ${DEFAULT_DUE_DAYS}.` },
+        due: { type: 'string', format: 'date', description: `Due date YYYY-MM-DD (India), today..+${MAX_DUE_DAYS} days. Default: today + ${DEFAULT_DUE_DAYS} (express: today + ${EXPRESS_DUE_DAYS}).` },
+        express: { type: ['boolean', 'string'], description: 'Express delivery (true/yes). Default no.' },
+        express_percent: { type: ['number', 'string'], minimum: 0, maximum: 100, multipleOf: 0.1, description: 'Express charge in % of (subtotal - discount); needs express.' },
+        discount_percent: { type: ['number', 'string'], minimum: 0, maximum: 100, multipleOf: 0.1, description: 'Discount in % of the subtotal. At most one of discount_percent, discount_amount, final_total.' },
+        discount_amount: { type: ['number', 'string'], description: 'Rupees off; converted to the portal\'s percent so the total comes out exactly (else discount_not_exact).' },
+        final_total: { type: ['number', 'string'], description: 'Whole rupees the customer pays in total; the discount percent is worked out so the portal total is exactly this (else discount_not_exact).' },
+        discount_reason: { type: 'string', maxLength: MAX_REASON, description: 'Shown with the discount; needs a discount.' },
+        pay: { type: 'string', description: 'Payment now: later (default), full, or rupees (partial, at most the total).' },
+        method: { type: 'string', enum: ['cash', 'upi'], description: 'Required when pay is not later.' },
+        delivery: { type: 'string', enum: ['pickup', 'home'], description: 'Store pickup (default) or home delivery.' },
+        address: { description: 'For delivery home: "line1|city|pincode", "line1|line2|city|pincode" or { line1, line2?, city, postalCode }.',
+          oneOf: [{ type: 'string' }, { type: 'object', required: ['line1', 'city', 'postalCode'], additionalProperties: false,
+            properties: { line1: { type: 'string', maxLength: MAX_ADDR }, line2: { type: 'string', maxLength: MAX_ADDR }, city: { type: 'string', maxLength: MAX_ADDR }, postalCode: { type: 'string', pattern: '^\\d{6}$' } } }] },
       },
     };
     if (kind !== 'import-orders') return order;
     const { $schema, ...one } = order;
-    return { $schema, title: 'mcq import-orders JSON file', description: `An array of orders, or { "orders": [...] }; at most ${MAX_ROWS}. CSV: one order per line with columns challan,name,phone,items,notes,due; items as "key=qty;key=kg:pieces".`,
+    return { $schema, title: 'mcq import-orders JSON file', description: `An array of orders, or { "orders": [...] }; at most ${MAX_ROWS}. CSV: one order per line with columns challan,name,phone,items and optionally notes,due,${ROW_FIELDS.slice(6).join(',')}; items as "key=qty;key=kg:pieces".`,
       oneOf: [{ type: 'array', minItems: 1, maxItems: MAX_ROWS, items: one }, { type: 'object', required: ['orders'], additionalProperties: false, properties: { orders: { type: 'array', minItems: 1, maxItems: MAX_ROWS, items: one } } }] };
   }
 
-  return { MAX_ROWS, MAX_LINES, SERVICES, ROW_FIELDS, slug, catalog, suggest, findItem, levenshtein, normPhone, validPhone, challanKey, istDate, addDays, dueIso,
+  return { MAX_ROWS, MAX_LINES, SERVICES, ROW_FIELDS, bill, discountFor, roundRupee, slug, catalog, suggest, findItem, levenshtein, normPhone, validPhone, challanKey, istDate, addDays, dueIso,
     checkLine, checkRows, applyPortal, body, idemKey, fnv, rowView, totals, create, schema };
 });

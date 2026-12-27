@@ -132,7 +132,7 @@ test('idemKey: stable for the same order, different for another challan or conte
 
 test('rowView/totals: totals count only valid rows', () => {
   const rs = Orders.applyPortal(check([row(), row({ challan: '1202', phone: 'x' })]), { existing: {}, customers: {} });
-  assert.deepEqual(Orders.totals(rs), { rows: 2, valid: 1, invalid: 1, pieces: 3, subtotalPaise: 4500 });
+  assert.deepEqual(Orders.totals(rs), { rows: 2, valid: 1, invalid: 1, pieces: 3, subtotalPaise: 4500, totalPaise: 4500, paidNowPaise: 0 });
   const v = Orders.rowView(rs[0]);
   assert.deepEqual(v.lines, [{ item: 'steam_ironing/men/shirt', name: 'Shirt', qty: 3, unitPaise: 1500, amountPaise: 4500 }]);
   assert.equal(v.customer.phone, '98000 00001'); assert.equal(v.status, 'ok');
@@ -210,7 +210,7 @@ test('agent create-orders: dry run reads only; confirm creates; re-running the s
   const ctx = ctxFor(api);
   const dry = await Agent.handle(ctx, 'create-orders', { rows });
   assert.equal(dry.dryRun, true); assert.equal(api.posts.length, 0, 'dry run never writes');
-  assert.deepEqual(dry.totals, { rows: 3, valid: 3, invalid: 0, pieces: 12, subtotalPaise: 4500 + 4500 + 11125 });
+  assert.deepEqual(dry.totals, { rows: 3, valid: 3, invalid: 0, pieces: 12, subtotalPaise: 4500 + 4500 + 11125, totalPaise: 4500 + 4500 + 11100, paidNowPaise: 0 }, 'totals round to the rupee per order, as the portal does');
   assert.equal(dry.rows[1].customer.existing, true); assert.equal(dry.rows[1].customer.name, 'Old Customer');
   const done = await Agent.handle(ctx, 'create-orders', { rows, confirm: true });
   assert.equal(done.created, 3); assert.equal(done.failed, 0); assert.equal(api.posts.length, 3); assert.equal(ctx.changed, 1);

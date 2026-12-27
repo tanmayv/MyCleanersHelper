@@ -258,7 +258,7 @@ test('cli: new orders end to end (CLI -> helper -> agent on a fake portal): dry 
     assert.equal(r.code, 1, 'invalid rows -> exit 1'); const d = JSON.parse(r.out);
     assert.equal(d.dryRun, true); assert.equal(posts.length, 0);
     assert.deepEqual(d.rows.map(x => x.errors.map(e => e.code)), [[], [], ['unknown_item'], ['challan_duplicate_in_input'], ['challan_exists'], ['bad_phone']]);
-    assert.deepEqual(d.totals, { rows: 6, valid: 2, invalid: 4, pieces: 16, subtotalPaise: 3 * 3900 + 22250 + 9900 });
+    assert.deepEqual(d.totals, { rows: 6, valid: 2, invalid: 4, pieces: 16, subtotalPaise: 3 * 3900 + 22250 + 9900, totalPaise: 3 * 3900 + 22300 + 9900, paidNowPaise: 0 });
     r = await runCli(['import-orders', '--file', sample, '--confirm'], env);
     assert.equal(r.code, 1); assert.match(r.out, /Nothing was created/); assert.equal(posts.length, 0, 'invalid rows block the confirm');
     r = await runCli(['import-orders', '--file', path.join(__dirname, 'fixtures', 'orders-sample.json')], env);

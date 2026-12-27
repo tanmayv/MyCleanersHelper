@@ -210,7 +210,7 @@ mcq leads list --status new --status contacted --type service_lead
 
 ### New orders
 
-`mcq new-order` (one order) and `mcq import-orders` (a file, up to 200 orders) create **store walk-in, pay-later** orders, the way the portal's New Order screen does (no payment, discount or express; record payments later with `mcq apply`). Both are a **dry run unless `--confirm`**. The dry run checks every row against the live price list, the challans already in the portal and the customers, then prints each order's lines and subtotal and the grand total. It only reads.
+`mcq new-order` (one order) and `mcq import-orders` (a file, up to 200 orders) create **store walk-in** orders, the way the portal's New Order screen does, including its Extras & Payment step: express with a markup, a discount, payment now and home delivery. By default an order is normal, has no discount, is pay-later and is picked up at the store. Payments can still be recorded later with `mcq apply`. Both are a **dry run unless `--confirm`**. The dry run checks every row against the live price list, the challans already in the portal and the customers, then prints each order's lines, subtotal and bill (discount, express charge, GST and the rupee-rounded total, computed exactly as the portal does) and the grand total. It only reads.
 
 **Items** are an enum taken from the live price list: `mcq items --json` lists each item's `key` (`service/category/name`, e.g. `steam_ironing/men/shirt`; names like *Shirt* exist under several services and categories, so the key is needed), its price and how it is counted:
 
@@ -228,7 +228,17 @@ An unknown key is refused (`unknown_item`) with the closest keys in `suggestions
 | `phone` | required, 10-digit Indian mobile; `+91`, a leading `0` and spaces are fine. |
 | `items` | 1 to 50 line items, each item at most once. |
 | `notes` | optional, max 500 characters. |
-| `due` | optional `YYYY-MM-DD` (India), today to +90 days. The default is today + 3, like the portal. |
+| `due` | optional `YYYY-MM-DD` (India), today to +90 days. The default is today + 3, like the portal; today + 1 for express. |
+| `express` | optional `yes`/`no` (`--express`). Express with no `express_percent` only moves the due date (warning `express_no_markup`). |
+| `express_percent` | express markup 0–100 in steps of 0.1, on the amount after discount, as in the portal. |
+| `discount_percent` | 0–100 in steps of 0.1. Give **one** of `discount_percent`, `discount_amount` and `final_total`. |
+| `discount_amount` | rupees off (e.g. `50`). mcq picks the percent that takes exactly that much off the rupee-rounded total. |
+| `final_total` | the agreed total in whole rupees, at most the total without discount. mcq finds the percent that gives exactly this total. If no 0.1% step reaches it (large GST orders), the row is refused (`discount_not_exact`) with the nearest totals in `nearestPaise`. |
+| `discount_reason` | optional, max 200 characters; needs a discount. |
+| `pay` | `later` (default), `full`, or rupees paid now (partial). Paying exactly the total counts as `full`. More than the total is refused (`pay_exceeds_total`). |
+| `method` | `cash` or `upi`: required when paying now, refused for `later`. |
+| `delivery` | `pickup` (default) or `home` (`--home-delivery`). |
+| `address` | for `home` only: `"line1\|city\|pincode"` or `"line1\|line2\|city\|pincode"` (6-digit pincode), or in JSON `{ line1, line2?, city, postalCode }`. |
 
 JSON file (`mcq schema import-orders`): an array of orders, or `{ "orders": [...] }`.
 
@@ -243,7 +253,7 @@ JSON file (`mcq schema import-orders`): an array of orders, or `{ "orders": [...
 ]
 ```
 
-CSV: a header row, then one order per line. Columns: `challan,name,phone,items` (required) and `notes,due` (optional), in any order. Separate the items with `;`. Quote fields that contain commas.
+CSV: a header row, then one order per line. Columns: `challan,name,phone,items` (required) and `notes,due,express,express_percent,discount_percent,discount_amount,final_total,discount_reason,pay,method,delivery,address` (optional), in any order. Separate the items with `;`. Quote fields that contain commas.
 
 ```csv
 challan,name,phone,items,notes,due
@@ -256,6 +266,8 @@ mcq items --search shirt
 mcq import-orders --file orders.csv                    # dry run: per-row check + totals, nothing created
 mcq import-orders --file orders.csv --confirm --json   # create, after the user agreed
 mcq new-order --challan 1203 --name "Sample Customer" --phone 9800000001 --item steam_ironing/men/shirt=2
+mcq new-order --challan 1204 --name "Sample Customer" --phone 9800000001 --item dry_cleaning/men/shirt=3 \
+  --express --express-percent 25 --final-total 300 --pay 100 --method upi   # express, agreed ₹300, ₹100 paid by UPI
 ```
 
 **Safety and re-runs**
@@ -264,6 +276,7 @@ mcq new-order --challan 1203 --name "Sample Customer" --phone 9800000001 --item 
 - A challan already in the portal is always refused (`challan_exists`). So **re-running the same file creates nothing new**. To resume an import that stopped part way, re-run it with `--continue-on-error`: the rows already created are refused as `challan_exists`, and the rest are created.
 - Each create is checked against the portal for its challan **again just before the write**, so a challan used in the meantime is refused. Each create also carries an `Idempotency-Key` (`mcq-order-<store>-<challan>-<content hash>`), so a retried request does not create a second order.
 - Rows are created one at a time, in file order. Each row gets a result: `created` (with `orderCode`, `orderId` and the portal's `totalPaise`), `invalid`, `failed` or `not_run`. Errors carry stable codes (`mcq --help`).
+- A bill cannot be changed once the order is created (the portal locks it), so check the dry run's bill before `--confirm`. After creating, mcq compares the portal's total with the expected one and warns if they differ.
 - Every call appears in the panel's Activity list ("Checked 3 new orders …, nothing created" / "Created 2 new orders …") and respects the Agent access switch.
 
 ## Receipt printer

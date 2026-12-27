@@ -147,6 +147,18 @@ function config(set) {
 /* ---------- New orders ---------- */
 const lineText = l => `${l.item}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`} = ${rs(l.amountPaise)}`;
 const issue = e => `${e.code}: ${e.message}`;
+// One line with the Extras & Payment numbers of a new order, as the portal's summary shows them.
+function billText(r) {
+  const b = r.bill, x = r.extras || {}, parts = [];
+  if (b.discountPaise) parts.push(`discount ${b.discountPercent}% -${rs(b.discountPaise)}` + (x.discountReason ? ` (${x.discountReason})` : ''));
+  if (x.express) parts.push(`express +${b.expressPercent}% ${rs(b.expressFeePaise)}`);
+  if (b.gstPaise) parts.push(`GST ${rs(b.gstPaise)}`);
+  parts.push(`total ${rs(b.totalPaise)}`);
+  parts.push(x.pay === 'paid_full' ? `paid now ${rs(b.paidNowPaise)} ${String(x.method).toUpperCase()} (full)` : x.pay === 'partial' ? `paid now ${rs(b.paidNowPaise)} ${String(x.method).toUpperCase()}, balance ${rs(b.balancePaise)}` : 'pay later');
+  if (x.delivery === 'home' && x.address) parts.push(`home delivery: ${[x.address.line1, x.address.line2, x.address.city, x.address.postalCode].filter(Boolean).join(', ')}`);
+  return parts.join(' · ');
+}
+
 function ordersText(d) {
   const out = [];
   if (d.dryRun) out.push(`DRY RUN, nothing was created${d.store && d.store.storeCode ? ` (${d.store.storeCode})` : ''}.`);
@@ -154,16 +166,22 @@ function ordersText(d) {
   for (const r of d.rows) {
     const x = res.get(r.row);
     const tag = x ? { created: 'CREATED', failed: 'FAILED', invalid: 'INVALID', not_run: 'NOT RUN' }[x.result] : r.status === 'ok' ? 'ok' : 'INVALID';
-    const who = r.customer ? `${r.customer.name} (${r.customer.phone}${r.customer.existing ? ', existing customer' : r.customer.existing === false ? ', new customer' : ''})` : '';
+    // "new" only means the store's customer list does not have the phone: the portal may still reuse a customer it
+    // knows elsewhere (seen live: a phone outside the store's list came back with another name).
+    const who = r.customer ? `${r.customer.name} (${r.customer.phone}${r.customer.existing ? ', existing customer' : r.customer.existing === false ? ', not in the store\'s customers' : ''})` : '';
     out.push(`[${tag}] row ${r.row} · challan ${r.challan || '-'} · ${who}${r.due ? ` · due ${r.due}` : ''}` + (x && x.orderCode ? ` · ${x.orderCode}` : ''));
     for (const l of r.lines) out.push('    ' + lineText(l));
-    if (r.lines.length) out.push(`    subtotal ${rs(r.subtotalPaise)}, ${r.pieces} pcs` + (x && x.totalPaise != null && x.totalPaise !== r.subtotalPaise ? ` (portal total ${rs(x.totalPaise)})` : ''));
+    if (r.lines.length) out.push(`    subtotal ${rs(r.subtotalPaise)}, ${r.pieces} pcs`);
+    if (r.lines.length && r.bill) out.push('    ' + billText(r));
+    if (x && x.totalPaise != null && r.bill && x.totalPaise !== r.bill.totalPaise) out.push(`    ~ the portal's total is ${rs(x.totalPaise)}, mcq expected ${rs(r.bill.totalPaise)}: check the order in the portal`);
     for (const e of r.errors) out.push('    ! ' + issue(e));
     for (const w of r.warnings) out.push('    ~ ' + issue(w));
     if (x && x.result === 'failed' && x.error) out.push('    ! ' + issue(x.error));
   }
   const t = d.totals;
-  out.push(`Total: ${t.valid} of ${t.rows} order(s) valid, ${t.pieces} pcs, ${rs(t.subtotalPaise)}` + (t.invalid ? `; ${t.invalid} with problems` : ''));
+  out.push(`Total: ${t.valid} of ${t.rows} order(s) valid, ${t.pieces} pcs, ${rs(t.subtotalPaise)}`
+    + (t.totalPaise != null && t.totalPaise !== t.subtotalPaise ? `, after discount/express/GST ${rs(t.totalPaise)}` : '') + (t.paidNowPaise ? `, paid now ${rs(t.paidNowPaise)}` : '')
+    + (t.invalid ? `; ${t.invalid} with problems` : ''));
   if (d.dryRun) out.push(t.invalid ? 'Fix the rows marked INVALID (or add --continue-on-error to skip them), then re-run with --confirm.' : 'Re-run with --confirm to create them.');
   else if (d.refused) out.push('Nothing was created: some rows have problems. Fix them, or add --continue-on-error to create only the valid rows.');
   else out.push(`Created ${d.created}, failed ${d.failed}.`);

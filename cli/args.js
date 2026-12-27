@@ -28,7 +28,10 @@ const FLAGS = {
   items: { '--service': { value: true }, '--search': { value: true }, '--all': {} },
   schema: {},
   'new-order': { '--challan': { value: true }, '--name': { value: true }, '--phone': { value: true }, '--item': { value: true, repeat: true },
-    '--notes': { value: true }, '--due': { value: true }, '--input': { value: true }, '--dry-run': {}, '--confirm': {} },
+    '--notes': { value: true }, '--due': { value: true }, '--input': { value: true }, '--dry-run': {}, '--confirm': {},
+    '--express': {}, '--express-percent': { value: true }, '--discount-percent': { value: true }, '--discount-amount': { value: true },
+    '--final-total': { value: true }, '--discount-reason': { value: true }, '--pay': { value: true }, '--method': { value: true },
+    '--home-delivery': {}, '--address': { value: true } },
   'import-orders': { '--file': { value: true }, '--format': { value: true }, '--continue-on-error': {}, '--dry-run': {}, '--confirm': {} },
   uninstall: {},
   'orders list': { '--status': { value: true, repeat: true }, '--from': { value: true }, '--to': { value: true }, '--customer': { value: true }, ...PAGING },
@@ -228,7 +231,10 @@ function parse(argv, env = {}) {
     case 'new-order': {
       if (pos.length) throw new UsageError(`unexpected argument "${pos[0]}"`);
       if (opts['--confirm'] && opts['--dry-run']) throw new UsageError('use either --dry-run or --confirm, not both');
-      const o = { challan: opts['--challan'], name: opts['--name'], phone: opts['--phone'], notes: opts['--notes'], due: opts['--due'], items: opts['--item'] };
+      const o = { challan: opts['--challan'], name: opts['--name'], phone: opts['--phone'], notes: opts['--notes'], due: opts['--due'], items: opts['--item'],
+        express: opts['--express'] ? 'yes' : undefined, express_percent: opts['--express-percent'], discount_percent: opts['--discount-percent'],
+        discount_amount: opts['--discount-amount'], final_total: opts['--final-total'], discount_reason: opts['--discount-reason'],
+        pay: opts['--pay'], method: opts['--method'], delivery: opts['--home-delivery'] ? 'home' : undefined, address: opts['--address'] };
       const args = { confirm: !!opts['--confirm'] };
       // --input is read by the CLI (it may name a file); everything else becomes the row here.
       if (opts['--input'] !== undefined) {

@@ -10,7 +10,9 @@ class InputError extends Error { constructor(m) { super(m); this.code = 'bad_inp
 
 const MAX_FILE = 512 * 1024;
 const MAX_ROWS = 200;
-const CSV_COLUMNS = ['challan', 'name', 'phone', 'items', 'notes', 'due'];
+// Extras (express, discount, payment now, home delivery) are optional columns; the extension checks their values.
+const EXTRA_FIELDS = ['express', 'express_percent', 'discount_percent', 'discount_amount', 'final_total', 'discount_reason', 'pay', 'method', 'delivery', 'address'];
+const CSV_COLUMNS = ['challan', 'name', 'phone', 'items', 'notes', 'due', ...EXTRA_FIELDS];
 const REQUIRED_COLUMNS = ['challan', 'name', 'phone', 'items'];
 
 // One item spec as written on the command line or in a CSV cell:
@@ -101,17 +103,17 @@ function readOrdersFile(file, format, readFile) {
 // new-order flags -> one row. --input takes the whole order as JSON (inline, @file or - for stdin).
 function rowFromFlags(o, readFile) {
   if (o.input !== undefined) {
-    if (['challan', 'name', 'phone', 'items', 'notes', 'due'].some(k => o[k] !== undefined)) throw new InputError('--input replaces the other order flags; give one or the other');
+    if (['challan', 'name', 'phone', 'items', 'notes', 'due', ...EXTRA_FIELDS].some(k => o[k] !== undefined)) throw new InputError('--input replaces the other order flags; give one or the other');
     const v = String(o.input);
     const text = v === '-' ? readText('-', readFile) : v.startsWith('@') ? readText(path.resolve(v.slice(1)), readFile) : v;
     return parseJson(text, { single: true })[0];
   }
   const row = {};
-  for (const k of ['challan', 'name', 'phone', 'notes', 'due']) if (o[k] !== undefined) row[k] = String(o[k]);
+  for (const k of ['challan', 'name', 'phone', 'notes', 'due', ...EXTRA_FIELDS]) if (o[k] !== undefined) row[k] = String(o[k]);
   row.items = (o.items || []).map(parseItemSpec);
   for (const k of ['challan', 'name', 'phone']) if (!row[k]) throw new InputError(`new-order needs --${k}`);
   if (!row.items.length) throw new InputError('new-order needs at least one --item <key>=<qty>');
   return row;
 }
 
-module.exports = { InputError, parseItemSpec, parseItemList, parseCsvText, parseCsv, parseJson, readOrdersFile, rowFromFlags, CSV_COLUMNS, MAX_ROWS };
+module.exports = { InputError, parseItemSpec, parseItemList, parseCsvText, parseCsv, parseJson, readOrdersFile, rowFromFlags, CSV_COLUMNS, EXTRA_FIELDS, MAX_ROWS };

@@ -37,7 +37,7 @@
   async function checkOrders(api, rawRows) {
     const store = await api.store();
     const cat = Orders.catalog(await api.pricelist(store.id));
-    const rows = Orders.checkRows(rawRows, cat, {});
+    const rows = Orders.checkRows(rawRows, cat, { gstMode: store.gstMode });
     const phones = [...new Set(rows.filter(r => Orders.validPhone(r.phone)).map(r => r.phone))];
     const customers = {}, existing = await challanIndex(api);
     await pool(phones, LOOKUP_PARALLEL, async p => {
