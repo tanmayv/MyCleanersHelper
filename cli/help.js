@@ -27,6 +27,10 @@ const ERROR_CODES = {
   bad_target: 'Unknown --to value.',
   transition_not_allowed: 'The portal does not allow that status change for this order now (see allowed in list/find).',
   empty_plan: 'Nothing would change.',
+  already_cancelled: 'cancel: the order is already cancelled (skipped).',
+  has_payments: 'cancel: the order has a payment recorded; mcq never cancels paid orders (cancel it in the portal).',
+  order_changed: 'cancel: the order changed between the plan and the cancel request; run the dry run again.',
+  cancel_failed: 'cancel: the portal accepted the request but the order is not cancelled.',
   duplicate_order: 'An order is named twice.',
   bad_method: 'A payment needs --method upi or cash.',
   bad_query: 'find needs a query.',
@@ -118,6 +122,24 @@ const COMMANDS = {
       'mcq apply --order 431 --to ready --print --confirm',
       'mcq apply --order 418 --collect 120 --method cash --confirm',
     ],
+  },
+  cancel: {
+    summary: 'Cancel orders the way the portal\'s "Cancel order" button does. Orders with any payment are always refused. DRY RUN unless --confirm.',
+    usage: 'mcq cancel --order <code|challan> [--order ...] [--reason T] [--dry-run|--confirm] [--json]',
+    flags: [
+      { flag: '--order', value: 'KEY', desc: 'Order code or challan, any status (repeat, max 20). Phone numbers are refused; a challan used by several orders needs the order code.' },
+      { flag: '--reason', value: 'T', desc: 'Reason sent to the portal (1..200 characters). Default: "Cancelled via dashboard", as the portal sends.' },
+      { flag: '--dry-run', value: null, desc: 'Default: read the orders and show what would be cancelled, skipped or refused; writes nothing.' },
+      { flag: '--confirm', value: null, desc: 'Cancel: each order is read again just before its cancel request and must be unchanged since the plan.' },
+    ],
+    output: 'dry run: { dryRun: true, plan: { reason, items: [{ id, code, challan, status, customer, phone, totalPaise, paidPaise, version, items, action: "cancel"|"skip"|"refuse", refusal?: { code, message } }] } }\n'
+      + 'confirm: { dryRun: false, plan, cancelled, skipped, refused, failed, results: [{ code, result: "cancelled"|"skipped"|"refused"|"failed", error?: { code, message } }] }',
+    notes: [
+      'Like the portal, any status but cancelled may be cancelled, delivered included. Unlike the portal, an order with a payment recorded is refused (has_payments): cancel it in the portal by hand.',
+      'Cancelling cannot be undone. Run without --confirm first and only add --confirm when the user asked for exactly these orders.',
+      'Exit 1 when any order was refused or failed (dry run: when any would be refused); the other orders are still cancelled.',
+    ],
+    examples: ['mcq cancel --order 455', 'mcq cancel --order 455 --order DEMO01-00412 --reason no-show --confirm --json'],
   },
   print: {
     summary: 'Print the final bill and/or the cloth tags of orders as the portal has them now. Never changes status or payment.',

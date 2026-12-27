@@ -131,6 +131,8 @@ mcq list [--status S] [--limit N]  open orders (S: ready, processing, pending, p
 mcq find <challan|order code|phone>
 mcq apply --order <code|challan> [--order ...] [--to ready|delivered|keep]
           [--collect full|<rupees>] [--method upi|cash] [--print] [--dry-run | --confirm]
+mcq cancel --order <code|challan> [--order ...] [--reason T] [--dry-run | --confirm]
+                                   cancel as the portal does; orders with a payment are refused
 mcq print --order <code|challan> [...] [--bill] [--tag] [--text]
                                    bill (default) and/or cloth tags; never changes status/payment
 mcq items [--service S] [--search T] [--all]       the price list as item keys (for new orders)
@@ -152,7 +154,7 @@ mcq uninstall
 | Exit code | Meaning |
 |---|---|
 | 0 | ok |
-| 1 | the command failed (for `apply`: at least one order failed; for `new-order`/`import-orders`: a row is invalid or failed) |
+| 1 | the command failed (for `apply`: at least one order failed; for `cancel`: an order was refused or failed; for `new-order`/`import-orders`: a row is invalid or failed) |
 | 2 | usage error |
 | 10 | `chrome_not_running` |
 | 11 | `extension_missing`: Chrome is running but the extension's helper is not connected |
@@ -166,6 +168,21 @@ mcq uninstall
 mcq find 455
 mcq apply --order 455 --to delivered --collect full --method upi          # dry run
 mcq apply --order 455 --to delivered --collect full --method upi --confirm
+```
+
+### Cancel orders
+
+`mcq cancel` cancels orders with the portal's own request (`POST /orders/{id}/cancel` with a reason, `refund: true` and the order's version, as the order page's **Cancel order** sends it). It is a **dry run unless `--confirm`**.
+
+- **An order with any payment recorded is never cancelled by `mcq`** (`has_payments`). Cancel it in the portal by hand, where you see what happens to the payment. `mcq` never records refunds.
+- Every other order that is not already cancelled may be cancelled, **delivered included**, as in the portal. Already cancelled orders are skipped (`already_cancelled`).
+- Orders are named by order code or challan (any status). Phone numbers are refused, and a challan used by several orders needs the order code.
+- Each order is read again just before its cancel request. If it changed since the plan (a payment, an edit), it is not cancelled (`has_payments` or `order_changed`).
+- `--reason` sets the reason sent to the portal (default *Cancelled via dashboard*, as the portal sends). Cancelling cannot be undone.
+
+```sh
+mcq cancel --order 455                                   # dry run: what would be cancelled, skipped or refused
+mcq cancel --order 455 --reason "Customer did not come" --confirm
 ```
 
 ### Lists: orders, customers, Pickups & Leads

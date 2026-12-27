@@ -14,7 +14,7 @@ const Input = require('./orders-input.js');
 const Orders = require('../extension/orders.js');
 
 // A bit longer than the helper's own limits (helper/host.js TIMEOUT_MS), so the helper's timeout reply arrives first.
-const CALL_TIMEOUT_MS = { apply: 140000, 'create-orders': 620000, 'orders-list': 140000, 'customers-list': 140000, 'leads-list': 140000, default: 40000 };
+const CALL_TIMEOUT_MS = { apply: 140000, cancel: 140000, 'create-orders': 620000, 'orders-list': 140000, 'customers-list': 140000, 'leads-list': 140000, default: 40000 };
 
 const rs = p => '₹' + (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const EXIT = { ok: 0, error: 1, usage: 2, chrome_not_running: 10, extension_missing: 11, helper_not_registered: 12, not_signed_in: 13, agent_access_off: 14 };
@@ -221,6 +221,19 @@ function human(cmd, d) {
         r.status === 'ok' ? 'status changed' : r.status === 'error' ? 'status failed: ' + r.statusErr : '',
         r.pay === 'ok' ? `paid ${rs(r.paidPaise)}${r.already ? ' (already recorded)' : ''}` + (r.balAfterPaise != null ? `, balance now ${rs(r.balAfterPaise)}` : '') : r.pay === 'error' || r.pay === 'skipped' ? 'payment failed: ' + r.payErr : '',
       ].filter(Boolean).join('; ')), ...(d.printedVia || d.printError ? [printedNote(d)] : []), ...(d.receipt ? ['', d.receipt] : [])].join('\n');
+    case 'cancel': {
+      const word = { cancel: 'will cancel', skip: 'skip: already cancelled', refuse: 'REFUSED' };
+      const lines = d.plan.items.map(i => `  ${i.code} · challan ${i.challan || '-'} · ${i.customer} · ${i.status} · total ${rs(i.totalPaise)}`
+        + (i.paidPaise ? ` · paid ${rs(i.paidPaise)}` : '') + ` -> ${word[i.action]}` + (i.action === 'refuse' ? `: ${i.refusal.message}` : ''));
+      if (d.dryRun) {
+        const n = d.plan.items.filter(i => i.action === 'cancel').length;
+        return `DRY RUN, nothing was changed. Reason sent to the portal: "${d.plan.reason}"\n${lines.join('\n')}\n`
+          + (n ? `Re-run with --confirm to cancel ${n} order(s). Cancelling cannot be undone in the portal.` : 'Nothing would be cancelled.');
+      }
+      const label = { cancelled: 'ok  ', skipped: 'skip', refused: 'FAIL', failed: 'FAIL' };
+      return [`Cancelled ${d.cancelled} order(s)` + (d.skipped ? `, ${d.skipped} already cancelled` : '') + (d.refused + d.failed ? `, ${d.refused + d.failed} not cancelled` : '') + '.',
+        ...d.results.map(r => `  ${label[r.result]} ${r.code}: ${r.result}` + (r.error ? ` (${r.error.code}: ${r.error.message})` : ''))].join('\n');
+    }
     case 'print': {
       const out = [];
       if (d.printed && d.printedVia) out.push(printedNote(d));
@@ -284,6 +297,7 @@ async function main(argv, io = { out: s => process.stdout.write(s), err: s => pr
     }
     const data = await call(p.wire || p.cmd, p.args);
     show(p.cmd, data);
+    if (p.cmd === 'cancel') return (data.dryRun ? data.plan.items.some(i => i.action === 'refuse') : data.refused + data.failed > 0) ? 1 : 0;
     return p.cmd === 'apply' && data.failed ? 1 : 0;
   } catch (e) {
     if (!(e instanceof CliError)) throw e;

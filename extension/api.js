@@ -71,6 +71,11 @@
         return (Array.isArray(d) ? d : []).map(Core.normOrder);
       },
       async patchStatus(id, body) { return call(`/orders/${encodeURIComponent(id)}/status`, { method: 'PATCH', body }); },
+      // POST /orders/{id}/cancel, as the order page's "Cancel order" sends it: { reason, refund: true, version }.
+      async cancelOrder(id, body) {
+        if (!body || typeof body.version !== 'number') throw new Core.McqError('bad_args', 'Refusing to cancel without the order version');
+        return call(`/orders/${encodeURIComponent(id)}/cancel`, { method: 'POST', body });
+      },
       async postPayment(id, body, key) {
         if (!key) throw new Core.McqError('no_idempotency_key', 'Refusing to pay without an Idempotency-Key');
         return call(`/orders/${encodeURIComponent(id)}/payments`, { method: 'POST', body, headers: { 'Idempotency-Key': key } });

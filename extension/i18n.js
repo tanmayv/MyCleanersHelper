@@ -21,6 +21,9 @@
       case 'orders_preview': return `Checked ${e.rows === 1 ? 'a new order' : `${e.rows | 0} new orders`}${list(e.codes)}${e.invalid ? ` · ${e.invalid} with problems` : ''}, nothing created`;
       case 'orders': return e.refused ? `Did not create new orders${list(e.codes)}: ${e.invalid} with problems`
         : `Created ${e.created === 1 ? '1 new order' : `${e.created | 0} new orders`}${list(e.codes)}${e.failed || e.invalid ? ` · ${(e.failed | 0) + (e.invalid | 0)} not created` : ''}`;
+      case 'cancel_preview': return `Checked cancelling${list(e.codes)}, nothing changed`;
+      case 'cancel': return e.cancelled ? `Cancelled ${e.cancelled === 1 ? '1 order' : `${e.cancelled} orders`}${list(e.codes)}${e.notCancelled ? ` · ${e.notCancelled} not cancelled` : ''}`
+        : `Cancelled nothing${e.notCancelled ? ` · ${e.notCancelled} not cancelled` : ''}`;
       case 'apply': {
         const did = [e.delivered ? 'Delivered' : e.ready ? 'Marked ready' : '', e.paidPaise ? `paid ${rupees(e.paidPaise)}${e.method ? ' ' + ({ upi: 'UPI', cash: 'cash', mixed: 'UPI + cash' }[e.method] || 'cash') : ''}` : ''].filter(Boolean);
         return (did.length ? did.join(' + ').replace(/^paid/, 'Paid') : 'Changed') + list(e.codes) + (e.printed ? ' · bill printed' : '') + (e.failed ? ` · ${e.failed} failed` : '');
@@ -41,6 +44,9 @@
       case 'orders_preview': return `${e.rows | 0} नए ऑर्डर जाँचे${list(e.codes)}${e.invalid ? ` · ${e.invalid} में दिक्कत` : ''}, कुछ नहीं बना`;
       case 'orders': return e.refused ? `नए ऑर्डर नहीं बनाए${list(e.codes)}: ${e.invalid} में दिक्कत`
         : `${e.created | 0} नए ऑर्डर बनाए${list(e.codes)}${e.failed || e.invalid ? ` · ${(e.failed | 0) + (e.invalid | 0)} नहीं बने` : ''}`;
+      case 'cancel_preview': return `रद्द करना जाँचा${list(e.codes)}, कुछ नहीं बदला`;
+      case 'cancel': return e.cancelled ? `${e.cancelled} ऑर्डर रद्द किए${list(e.codes)}${e.notCancelled ? ` · ${e.notCancelled} रद्द नहीं हुए` : ''}`
+        : `कुछ रद्द नहीं हुआ${e.notCancelled ? ` · ${e.notCancelled} रद्द नहीं हुए` : ''}`;
       case 'apply': {
         const did = [e.delivered ? 'डिलीवर किया' : e.ready ? 'तैयार किया' : '', e.paidPaise ? `${rupees(e.paidPaise)}${e.method ? ' ' + ({ upi: 'UPI', cash: 'नकद', mixed: 'UPI + नकद' }[e.method] || 'नकद') : ''} भुगतान` : ''].filter(Boolean);
         return (did.length ? did.join(' + ') : 'बदला') + list(e.codes) + (e.printed ? ' · बिल प्रिंट' : '') + (e.failed ? ` · ${e.failed} विफल` : '');

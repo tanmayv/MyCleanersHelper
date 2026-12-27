@@ -8,7 +8,7 @@ const PORTAL = 'https://www.mycleaners.store/*';
 const MAX_ACTIVITY = 50;
 // create-orders checks up to 200 rows against the portal and may create them one by one. A filtered list may read
 // up to 50 portal pages per status (extension/lists.js MAX_SCAN).
-const CALL_TIMEOUT_MS = { apply: 120000, 'create-orders': 600000, 'orders-list': 120000, 'customers-list': 120000, 'leads-list': 120000, default: 30000 };
+const CALL_TIMEOUT_MS = { apply: 120000, cancel: 120000, 'create-orders': 600000, 'orders-list': 120000, 'customers-list': 120000, 'leads-list': 120000, default: 30000 };
 
 let port = null;
 

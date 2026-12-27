@@ -1,6 +1,6 @@
 /* Agent commands (REQ-MCQ-8), run in the portal tab's content script on behalf of the local `mcq` CLI.
  * handle(ctx, cmd, args) -> plain JSON. ctx: { api, lock, printBills(bills) / printTags(tags) -> { via, printer?, error? }, onChanged() }.
- * Writes happen only for `apply` and `create-orders` with confirm:true; everything else (print included) is read-only. */
+ * Writes happen only for `apply`, `cancel` and `create-orders` with confirm:true; everything else (print included) is read-only. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./core.js'), require('./orders.js'), require('./tags.js'), require('./lists.js'));
   else root.MCQAgent = factory(root.MCQCore, root.MCQOrders, root.MCQTags, root.MCQLists);
@@ -52,18 +52,74 @@
     totalPaise: o.totalPaise, balancePaise: o.balPaise, items: o.items, createdAt: o.createdAt,
     allowed: ['ready', 'delivered'].filter(x => Core.canTarget(o, TO[x])) });
 
-  // Resolve one order key (order code or challan) to exactly one open order, read fresh from the portal.
-  async function resolveOrder(api, key) {
+  // Resolve one order key (order code or challan) to exactly one open order (any status with any: true), read fresh
+  // from the portal.
+  async function resolveOrder(api, key, { any = false } = {}) {
     const k = String(key || '').trim();
     if (!k) throw new McqError('bad_order', 'Empty order key');
     if (/^\+?\d{6,}$/.test(k) && k.replace(/^\+/, '').length >= 10) throw new McqError('bad_order', `"${k}" looks like a phone number; name orders by code or challan (use mcq find first)`);
-    const found = (await api.search(k)).filter(Core.isOpen);
+    const found = (await api.search(k)).filter(o => any || Core.isOpen(o));
     const hit = Core.lookup(found, k);
-    if (!hit) throw new McqError('order_not_found', `No open order "${k}"`);
+    if (!hit) throw new McqError('order_not_found', `No ${any ? '' : 'open '}order "${k}"`);
     if (hit.kind === 'customer') throw new McqError('bad_order', `"${k}" matches a phone number, not an order; name orders by code or challan`);
     if (hit.kind === 'many') throw new McqError('ambiguous_order', `"${k}" matches orders of more than one customer; use the order code`);
     if (!hit.orderId) throw new McqError('ambiguous_order', `"${k}" matches several orders; use the order code`);
     return api.getOrder(hit.orderId);
+  }
+
+  /* ---------- Cancel (mcq cancel) ----------
+   * Same rules as the portal's order page, plus one: an order with any payment recorded is never cancelled here (the
+   * portal's cancel sends refund: true, and what that does to recorded payments is not visible; the user decided paid
+   * orders are cancelled by hand in the portal). Every other status the portal's "Cancel order" button allows. */
+  const CANCEL_REASON = 'Cancelled via dashboard';        // what the portal's own Cancel order sends
+  const MAX_REASON = 200;
+  const paidOf = o => Math.max(o.paidPaise | 0, o.totalPaise - o.balPaise, o.payments.filter(p => p.status === 'paid').reduce((s, p) => s + p.amountPaise, 0));
+  // null when the order may be cancelled now, else { code, message }.
+  function cancelRefusal(o) {
+    if (o.status === 'cancelled') return { code: 'already_cancelled', message: `${o.code} is already cancelled` };
+    const paid = paidOf(o);
+    if (paid > 0) return { code: 'has_payments', message: `${o.code} has ${Core.rs(paid)} paid; orders with a payment are not cancelled by mcq (cancel it in the portal)` };
+    return null;
+  }
+  const cancelRow = o => ({ id: o.id, code: o.code, challan: o.challan, status: o.status, customer: o.name, phone: Core.phoneShow(o.phone),
+    totalPaise: o.totalPaise, paidPaise: paidOf(o), version: o.version, items: o.items });
+
+  async function cancelOrders(ctx, args) {
+    const api = ctx.api;
+    const keys = Array.isArray(args.orders) ? args.orders.map(s => String(s).trim()).filter(Boolean) : [];
+    if (!keys.length) throw new McqError('bad_args', 'cancel needs at least one --order');
+    if (keys.length > 20) throw new McqError('bad_args', 'at most 20 orders per cancel');
+    const reason = args.reason == null || String(args.reason).trim() === '' ? CANCEL_REASON : String(args.reason).trim();
+    if (reason.length > MAX_REASON || /[\x00-\x1f\x7f]/.test(reason)) throw new McqError('bad_args', `reason: at most ${MAX_REASON} characters, no control characters`);
+    const orders = [];
+    for (const k of keys) {
+      const o = await resolveOrder(api, k, { any: true });
+      if (orders.some(x => x.id === o.id)) throw new McqError('duplicate_order', `"${k}" names ${o.code} again`);
+      orders.push(o);
+    }
+    const items = orders.map(o => { const r = cancelRefusal(o); return { ...cancelRow(o), action: r ? (r.code === 'already_cancelled' ? 'skip' : 'refuse') : 'cancel', ...(r ? { refusal: r } : {}) }; });
+    const plan = { reason, items };
+    if (!args.confirm) return { dryRun: true, plan };
+    const results = await ctx.lock.run(async () => {
+      const out = [];
+      for (const it of items) {
+        if (it.action !== 'cancel') { out.push({ code: it.code, result: it.action === 'skip' ? 'skipped' : 'refused', error: it.refusal }); continue; }
+        try {
+          // Re-read just before the write: refuse when the order changed since the plan (paid, cancelled, edited).
+          const now = await api.getOrder(it.id), r = cancelRefusal(now);
+          if (r) { out.push({ code: it.code, result: r.code === 'already_cancelled' ? 'skipped' : 'refused', error: r }); continue; }
+          if (now.version !== it.version) { out.push({ code: it.code, result: 'failed', error: { code: 'order_changed', message: `${it.code} changed since the plan; run the dry run again` } }); continue; }
+          await api.cancelOrder(it.id, { reason, refund: true, version: now.version });
+          const after = await api.getOrder(it.id);
+          out.push(after.status === 'cancelled' ? { code: it.code, result: 'cancelled' }
+            : { code: it.code, result: 'failed', error: { code: 'cancel_failed', message: `${it.code} is still ${after.status} after the cancel request` } });
+        } catch (e) { out.push({ code: it.code, result: 'failed', error: { code: e.code || 'error', message: String(e.message || e).slice(0, 200) } }); }
+      }
+      return out;
+    });
+    if (ctx.onChanged && results.some(r => r.result === 'cancelled')) ctx.onChanged();
+    const count = k => results.filter(r => r.result === k).length;
+    return { dryRun: false, plan, results, cancelled: count('cancelled'), skipped: count('skipped'), refused: count('refused'), failed: count('failed') };
   }
 
   function planSummary(plan) {
@@ -183,6 +239,7 @@
       case 'orders-list': return Lists.ordersList(api.getList, args);
       case 'customers-list': return Lists.customersList(api.getList, args);
       case 'leads-list': return Lists.leadsList(api.getList, args);
+      case 'cancel': return cancelOrders(ctx, args);
       case 'create-orders': {
         // New orders (mcq new-order / import-orders). Checks every row first (reads only); writes only with confirm.
         const raw = Array.isArray(args.rows) ? args.rows : null;
@@ -211,12 +268,16 @@
   function activityEntry(cmd, args, res, at) {
     const a = args || {}, d = (res && res.ok && res.data) || {};
     const kind = cmd === 'apply' ? (a.confirm ? 'apply' : 'preview') : cmd === 'create-orders' ? (a.confirm ? 'orders' : 'orders_preview')
+      : cmd === 'cancel' ? (a.confirm ? 'cancel' : 'cancel_preview')
       : ['status', 'list', 'find', 'print', 'items'].includes(cmd) ? cmd : LIST_KINDS[cmd] ? 'list' : 'other';
     const planCodes = d.plan && Array.isArray(d.plan.items) ? d.plan.items.map(i => i.code) : null;
     // New orders: the created order codes; for a preview or a failure, the challans asked for.
     const orderCodes = cmd === 'create-orders' ? (Array.isArray(d.results) && d.results.some(r => r.orderCode) ? d.results.filter(r => r.orderCode).map(r => r.orderCode)
       : (Array.isArray(a.rows) ? a.rows : []).map(r => r && r.challan).filter(Boolean)) : null;
-    const e = { at, ok: !!(res && res.ok), kind, codes: (orderCodes || planCodes || (Array.isArray(a.orders) ? a.orders : [])).slice(0, 5).map(s => String(s).slice(0, 24)) };
+    const cancelCodes = cmd === 'cancel' && d.plan && Array.isArray(d.plan.items)
+      ? (Array.isArray(d.results) ? d.results.filter(r => r.result === 'cancelled').map(r => r.code) : d.plan.items.map(i => i.code)) : null;
+    const e = { at, ok: !!(res && res.ok), kind, codes: (orderCodes || cancelCodes || planCodes || (Array.isArray(a.orders) ? a.orders : [])).slice(0, 5).map(s => String(s).slice(0, 24)) };
+    if (e.ok && cmd === 'cancel' && a.confirm) Object.assign(e, { cancelled: d.cancelled | 0, notCancelled: (d.skipped | 0) + (d.refused | 0) + (d.failed | 0) });
     if (e.ok && cmd === 'create-orders') Object.assign(e, { rows: (d.totals && d.totals.rows) | 0, created: d.created | 0, failed: d.failed | 0, invalid: (d.totals && d.totals.invalid) | 0, refused: !!d.refused });
     if (cmd === 'find' && a.query) e.query = String(a.query).slice(0, 24);
     if (cmd === 'list' && a.status) e.status = String(a.status);

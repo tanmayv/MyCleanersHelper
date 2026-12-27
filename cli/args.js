@@ -22,6 +22,7 @@ const FLAGS = {
   find: {},
   apply: { '--order': { value: true, repeat: true }, '--to': { value: true }, '--collect': { value: true }, '--method': { value: true },
     '--print': {}, '--dry-run': {}, '--confirm': {} },
+  cancel: { '--order': { value: true, repeat: true }, '--reason': { value: true }, '--dry-run': {}, '--confirm': {} },
   print: { '--order': { value: true, repeat: true }, '--bill': {}, '--tag': {}, '--text': {} },
   config: { '--printer': { value: true }, '--tag-printer': { value: true }, '--brand': { value: true }, '--store-name': { value: true }, '--address': { value: true } },
   items: { '--service': { value: true }, '--search': { value: true }, '--all': {} },
@@ -162,6 +163,21 @@ function parse(argv, env = {}) {
       if (!collect && method) throw new UsageError('--method given without --collect');
       if (!to && !collect) throw new UsageError('nothing to change: give --to and/or --collect');
       return { cmd, args: { orders, to, collect, method, print: !!opts['--print'], confirm: !!opts['--confirm'] }, json, help: false };
+    }
+    case 'cancel': {
+      if (pos.length) throw new UsageError(`unexpected argument "${pos[0]}" (use --order)`);
+      const orders = (opts['--order'] || []).map(s => String(s).trim()).filter(Boolean);
+      if (!orders.length) throw new UsageError('cancel needs at least one --order');
+      if (orders.length > 20) throw new UsageError('at most 20 orders per cancel');
+      if (new Set(orders.map(o => o.toUpperCase())).size !== orders.length) throw new UsageError('an order is listed twice');
+      if (opts['--confirm'] && opts['--dry-run']) throw new UsageError('use either --dry-run or --confirm, not both');
+      const args = { orders, confirm: !!opts['--confirm'] };
+      if (opts['--reason'] !== undefined) {
+        const r = String(opts['--reason']).trim();
+        if (!r || r.length > 200 || /[\x00-\x1f\x7f]/.test(r)) throw new UsageError('--reason must be 1..200 characters, no control characters');
+        args.reason = r;
+      }
+      return { cmd, args, json, help: false };
     }
     case 'print': {
       if (pos.length) throw new UsageError(`unexpected argument "${pos[0]}" (use --order)`);

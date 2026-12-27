@@ -1,5 +1,5 @@
 /* In-memory stand-in for the portal's /api/v1 (shapes copied from the real responses, sample data only).
- * create({ seed, faults }) -> { fetch, db, keys, audit(), log, addOrder() }. faults: { payFail, payLost, payRace, statusFail } rates 0..1.
+ * create({ seed, faults }) -> { fetch, db, keys, audit(), log, addOrder() }. faults: { payFail, payLost, payRace, statusFail, cancelFail } rates 0..1.
  * Used by the node tests and by the browser fuzz harness. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -27,7 +27,7 @@
   function create({ seed = 1, faults = {} } = {}) {
     let s = seed >>> 0 || 1;
     const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
-    const db = new Map(), keys = new Map(), log = [], violations = [];
+    const db = new Map(), keys = new Map(), log = [], violations = [], cancels = [];
     let n = 0;
     function add(name, phone, ci, [challan, status, total, bal, items]) {
       n++;
@@ -97,6 +97,20 @@
         o.status = body.toStatus; o.version++;
         return ok({});
       }
+      // POST /orders/{id}/cancel { reason, refund, version }: the portal's own Cancel order (any status but cancelled).
+      mm = /^\/orders\/([^/]+)\/cancel$/.exec(p);
+      if (m === 'POST' && mm) {
+        const o = db.get(decodeURIComponent(mm[1]));
+        if (!o) return err(404, 'Order not found', 'NOT_FOUND');
+        cancels.push({ id: o.id, body });
+        if (rnd() < (faults.cancelFail || 0)) return err(500, 'Internal error');
+        if (!body || body.version !== o.version) return err(409, 'Order was changed by someone else', 'VERSION_CONFLICT');
+        if (o.status === 'cancelled') return err(400, 'Order is already cancelled');
+        if (o.paidInPaise > 0 || o.payments.length) violations.push(`cancel sent for paid order ${o.orderCode}`);
+        if (body.refund !== true || typeof body.reason !== 'string' || !body.reason) violations.push(`cancel body differs from the portal's: ${JSON.stringify(body)}`);
+        o.status = 'cancelled'; o.version++; o.cancelledAt = new Date().toISOString();
+        return ok({});
+      }
       mm = /^\/orders\/([^/]+)\/payments$/.exec(p);
       if (m === 'POST' && mm) {
         const o = db.get(decodeURIComponent(mm[1])), key = hdr['Idempotency-Key'];
@@ -126,7 +140,7 @@
       }
       return out;
     }
-    return { fetch, db, keys, audit, log, addOrder, TRANSITIONS };
+    return { fetch, db, keys, audit, log, cancels, addOrder, TRANSITIONS };
   }
   return { create, TRANSITIONS };
 });

@@ -331,3 +331,33 @@ test('cli: orders / customers / leads list end to end (CLI -> helper -> agent ->
     assert.equal(j.name, 'mcq leads list'); assert.ok(j.errorCodes.bad_date && j.errorCodes.too_many);
   } finally { h.close(); }
 });
+
+test('cli: cancel end to end (CLI -> helper -> agent -> real api.js on the fake portal): dry run by default, paid refused, exit codes', async () => {
+  const Agent = require('../extension/agent.js');
+  const Api = require('../extension/api.js');
+  const Fake = require('./fakeportal.js');
+  const fp = Fake.create(), api = Api.create(fp.fetch);
+  const env = sandbox('cx-');
+  const chrome = fakeChrome(msg => Agent.run({ api, lock: { run: fn => fn() } }, msg.cmd, msg.args));
+  const h = await Host.start({ input: chrome.input, output: chrome.output, dataDir: env.MCQ_DATA_DIR });
+  const byChallan = c => [...fp.db.values()].find(o => o.challanNumber === c);
+  const sent = () => fp.log.filter(l => / \/orders\/[^/]+\/cancel$/.test(l)).length;
+  try {
+    let r = await runCli(['cancel', '--order', '455'], env);
+    assert.equal(r.code, 0, r.err); assert.match(r.out, /DRY RUN[\s\S]*-> will cancel[\s\S]*Re-run with --confirm to cancel 1 order/);
+    assert.equal(sent(), 0); assert.equal(byChallan('00455').status, 'ready_for_delivery');
+    r = await runCli(['--json', 'cancel', '--order', '418'], env);
+    assert.equal(r.code, 1, 'a refusal in the dry run exits 1'); assert.equal(JSON.parse(r.out).plan.items[0].refusal.code, 'has_payments');
+    r = await runCli(['cancel', '--order', '418', '--order', '455', '--confirm'], env);
+    assert.equal(r.code, 1, 'one refused -> exit 1'); assert.match(r.out, /Cancelled 1 order\(s\), 1 not cancelled[\s\S]*FAIL .*has_payments[\s\S]*ok {2}.*cancelled/);
+    assert.equal(byChallan('00455').status, 'cancelled'); assert.equal(byChallan('00418').status, 'ready_for_delivery'); assert.equal(sent(), 1);
+    r = await runCli(['--json', 'cancel', '--order', byChallan('00455').orderCode, '--confirm'], env);
+    assert.equal(r.code, 0, 'already cancelled is a skip, not a failure'); assert.equal(JSON.parse(r.out).skipped, 1); assert.equal(sent(), 1);
+    r = await runCli(['--json', 'cancel', '--order', '412'], env);
+    assert.equal(r.code, 1); assert.equal(JSON.parse(r.out).error.code, 'ambiguous_order');
+    r = await runCli(['cancel', '--help'], env);
+    for (const s of ['DRY RUN unless --confirm', 'has_payments', '--reason T', 'Examples:']) assert.ok(r.out.includes(s), s);
+    assert.ok(chrome.seen.filter(m => m.cmd === 'cancel').every(m => typeof m.args.confirm === 'boolean'));
+    assert.deepEqual(fp.audit(), []);
+  } finally { h.close(); }
+});
