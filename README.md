@@ -78,10 +78,10 @@ If the extension was already loaded before the first `mcq` run, reload it once i
 | `mcq status` | Exit | What to do |
 |---|---|---|
 | `ok` | 0 | Nothing. It also shows the store and the open-order counts. |
-| `chrome_not_running` | 10 | Open Chrome and the portal. |
+| `chrome_not_running` | 10 | Open Chrome and the portal, or run `mcq open` (see [Open Chrome from `mcq`](#open-chrome-from-mcq)). |
 | `extension_missing` | 11 | Chrome runs, but the extension's helper is not connected. Check that the extension is loaded and enabled in `chrome://extensions`, then click its reload arrow and reload the portal tab. This is also the answer right after the first `mcq` run, and after an update. A custom Chrome profile (`--user-data-dir`) needs `MCQ_CHROME_USER_DATA_DIR` (macOS/Linux). |
 | `helper_not_registered` | 12 | The helper could not be registered. The message says why: on Windows usually *mcq.exe is in use* (close Chrome and run `mcq.exe` again); on macOS/Linux a folder that cannot be written. Running `mcq uninstall` and then `mcq status` starts clean. |
-| `not_signed_in` | 13 | Sign in to the portal in Chrome. |
+| `not_signed_in` | 13 | Sign in to the portal in Chrome. `mcq open` opens a fresh sign-in page. |
 | `agent_access_off` | 14 | Agent access is off in the panel's **⚙** menu. Turn it on only if agents should use the portal. |
 
 Other problems:
@@ -127,6 +127,7 @@ Other problems:
 ```text
 mcq status                         ok | chrome_not_running | extension_missing | helper_not_registered
                                    | not_signed_in | agent_access_off   (+ open-order counts)
+mcq open [--wait SECONDS]          open the store in Chrome (start it if needed), wait until ok
 mcq list [--status S] [--limit N]  open orders (S: ready, processing, pending, picked_up, ...)
 mcq find <challan|order code|phone>
 mcq apply --order <code|challan> [--order ...] [--to ready|delivered|keep]
@@ -149,6 +150,7 @@ mcq schema new-order|import-orders                  JSON Schema of the input (of
 mcq config [--printer <queue>|none] [--tag-printer <queue>|none] [--brand T] [--store-name T] [--address T]
 mcq uninstall
 --json for machine-readable output
+--open on any Chrome command: first do what mcq open does
 ```
 
 | Exit code | Meaning |
@@ -169,6 +171,25 @@ mcq find 455
 mcq apply --order 455 --to delivered --collect full --method upi          # dry run
 mcq apply --order 455 --to delivered --collect full --method upi --confirm
 ```
+
+### Open Chrome from `mcq`
+
+When Chrome is closed, or the portal is not connected or signed out, `mcq open` (or `--open` on any command) gets things going. It does nothing when `mcq status` is already `ok`.
+
+```text
+mcq status --open
+mcq open: Chrome is not running
+mcq open: opened https://www.mycleaners.store/ in Chrome
+mcq open: waiting for the extension's helper to connect
+mcq open: signed out: waiting for auto sign-in
+mcq open: ok
+status: ok
+```
+
+- It opens only `https://www.mycleaners.store/`, never an address it is given. Chrome starts with `open -a "Google Chrome"` on macOS, `start chrome` on Windows, and `google-chrome` on Linux. With `MCQ_BROWSER=chromium` it starts Chromium instead (`both`: Chrome, then Chromium), and with `MCQ_CHROME_USER_DATA_DIR` it adds `--user-data-dir`.
+- When the first check says `chrome_not_running`, `extension_missing` or `not_signed_in`, it opens one portal tab. Then it checks the status every 2 s for up to `--wait` seconds (default 90). Progress lines go to stderr, so `--json` output stays a single object.
+- If it is still not `ok` after the wait, it exits with that code (10, 11 or 13) and says what is missing. `helper_not_registered` and `agent_access_off` are reported at once, without waiting.
+- Without `--open`, commands never open anything, and the codes and exit codes stay as before.
 
 ### Cancel orders
 

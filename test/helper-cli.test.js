@@ -166,17 +166,17 @@ test('helper: 127.0.0.1 only, token required, discovery file 0600, browser/rebin
 });
 
 /* ---------- CLI end to end against the helper ---------- */
-async function runCli(argv, env) {
+async function runCli(argv, env, deps) {
   const { main } = require('../cli/mcq.js');
   const out = [], err = [], saved = { ...process.env };
   Object.assign(process.env, env);
-  try { return { code: await main(argv, { out: s => out.push(s), err: s => err.push(s) }), out: out.join(''), err: err.join('') }; }
+  try { return { code: await main(argv, { out: s => out.push(s), err: s => err.push(s) }, deps), out: out.join(''), err: err.join('') }; }
   finally { for (const k of Object.keys(env)) { if (k in saved) process.env[k] = saved[k]; else delete process.env[k]; } }
 }
 // Isolated data dir and Chrome profile dir: tests never touch the real Chrome registration.
 function sandbox(prefix) {
   const dir = fs.mkdtempSync(path.join(base, prefix));
-  return { MCQ_DATA_DIR: path.join(dir, 'data'), MCQ_CHROME_USER_DATA_DIR: path.join(dir, 'chrome'), MCQ_ASSUME_CHROME: 'running' };
+  return { MCQ_DATA_DIR: path.join(dir, 'data'), MCQ_CHROME_USER_DATA_DIR: path.join(dir, 'chrome'), MCQ_ASSUME_CHROME: 'running', MCQ_NO_LAUNCH: '1' };
 }
 const statusJson = async env => { const r = await runCli(['--json', 'status'], env); return { ...r, d: JSON.parse(r.out) }; };
 
@@ -212,6 +212,40 @@ test('cli: status diagnoses setup with stable codes and exit codes', async () =>
   const u = await runCli(['uninstall'], env);
   assert.equal(u.code, 0); assert.match(u.out, /Removed/);
   assert.equal(fs.existsSync(path.join(env.MCQ_CHROME_USER_DATA_DIR, 'NativeMessagingHosts', 'com.mycleaners.quick.json')), false);
+});
+
+test('cli: --open / mcq open start Chrome only when asked, then the command runs', async () => {
+  const env = { ...sandbox('o-'), MCQ_ASSUME_CHROME: 'stopped' };
+  let t = 0; const clock = { now: () => t, sleep: async ms => { t += ms; } };
+  const never = { ...clock, launch: async () => { throw new Error('launched without --open'); } };
+  // Without --open: today's codes and exit codes, nothing launched.
+  let r = await runCli(['--json', 'status'], env, never);
+  assert.equal(JSON.parse(r.out).code, 'chrome_not_running'); assert.equal(r.code, 10);
+  r = await runCli(['find', '455'], env, never); assert.equal(r.code, 10);
+  // --open: "Chrome" (a helper with a signed-in fake extension) comes up after the launch.
+  const seen = []; let h = null;
+  const chrome = fakeChrome(msg => { seen.push(msg.cmd); return msg.cmd === 'status' ? { ok: true, data: { signedIn: true, store: { storeName: 'S', storeCode: 'C' }, open: { processing: 2 }, openTotal: 2, extension: '1.0.0' } } : { ok: true, data: { kind: 'none', query: msg.args.query, orders: [] } }; });
+  let launches = 0;
+  const opener = { ...clock, launch: async () => { launches++; h = await Host.start({ input: chrome.input, output: chrome.output, dataDir: env.MCQ_DATA_DIR }); env.MCQ_ASSUME_CHROME = 'running'; return { started: true }; } };
+  try {
+    r = await runCli(['find', '455', '--open', '--json'], env, opener);
+    assert.equal(r.code, 0, r.err); assert.equal(launches, 1);
+    assert.equal(JSON.parse(r.out).kind, 'none', 'stdout is only the command\'s JSON');
+    assert.match(r.err, /mcq open: Chrome is not running[\s\S]*mcq open: opened https:\/\/www\.mycleaners\.store\/[\s\S]*mcq open: ok/);
+    assert.deepEqual(seen.filter(c => c === 'find').length, 1);
+    // Already ok: --open and mcq open open nothing.
+    r = await runCli(['open', '--json'], env, never);
+    assert.equal(r.code, 0); assert.equal(JSON.parse(r.out).opened.launched, false);
+    assert.deepEqual(JSON.parse(r.out).open, { processing: 2 }, 'the status open-order counts are kept');
+    r = await runCli(['open'], env, never); assert.match(r.out, /status: ok[\s\S]*Open orders: 2 \(processing 2\)\nAlready ok: nothing opened/);
+  } finally { if (h) h.close(); }
+  // Chrome cannot be started: exit 10, the command is not sent.
+  env.MCQ_ASSUME_CHROME = 'stopped'; const before = seen.length;
+  r = await runCli(['find', '455', '--open'], env, { ...clock, launch: async () => ({ started: false, tried: ['open'] }) });
+  assert.equal(r.code, 10); assert.match(r.err, /Could not start Chrome/); assert.equal(seen.length, before);
+  // Started but never connects: mcq open waits --wait seconds and exits with the last code.
+  r = await runCli(['open', '--wait', '20', '--json'], env, { ...clock, launch: async () => ({ started: true }) });
+  assert.equal(r.code, 10); const d = JSON.parse(r.out); assert.equal(d.opened.launched, true); assert.match(d.message, /^After 20 s/);
 });
 
 test('cli: apply without --confirm sends a dry run; switch off exits 14; stale/unsafe endpoint refused', async () => {

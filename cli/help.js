@@ -6,10 +6,10 @@ const EXIT_CODES = [
   { code: 0, name: 'ok', meaning: 'Success. For apply: every order succeeded.' },
   { code: 1, name: 'error', meaning: 'The command failed (see error.code). For apply --confirm: at least one order failed (see results).' },
   { code: 2, name: 'usage', meaning: 'Bad arguments; nothing was sent.' },
-  { code: 10, name: 'chrome_not_running', meaning: 'Chrome is not running. Ask the user to open Chrome and the portal.' },
+  { code: 10, name: 'chrome_not_running', meaning: 'Chrome is not running. Run mcq open (or add --open), or ask the user to open Chrome and the portal.' },
   { code: 11, name: 'extension_missing', meaning: 'Chrome runs but the extension\'s helper is not connected (extension not loaded or disabled, or no portal tab since it was loaded).' },
   { code: 12, name: 'helper_not_registered', meaning: 'The Chrome native host could not be registered.' },
-  { code: 13, name: 'not_signed_in', meaning: 'Signed out of the portal. Ask the user to sign in.' },
+  { code: 13, name: 'not_signed_in', meaning: 'Signed out of the portal. mcq open lets the extension sign in with the password saved in Chrome; otherwise ask the user to sign in.' },
   { code: 14, name: 'agent_access_off', meaning: 'The user turned Agent access off in the panel. Do not retry; ask the user.' },
 ];
 
@@ -92,6 +92,21 @@ const COMMANDS = {
     output: '{ code: "ok"|"chrome_not_running"|"extension_missing"|"helper_not_registered"|"not_signed_in"|"agent_access_off", message?, registered, registeredNow, extensionDir, signedIn?, store?: { storeName, storeCode }, open?: { <status>: count }, openTotal?, extension?, agentAccess?, via? }',
     notes: ['Exit code equals the code (0, 10, 11, 12, 13 or 14). registeredNow: the native host was just registered; the user may need to reload the extension once.'],
     examples: ['mcq status', 'mcq status --json'],
+  },
+  open: {
+    summary: 'Open the store portal in Chrome (starting Chrome if needed) and wait until mcq status is ok. Opens only https://www.mycleaners.store/.',
+    usage: 'mcq open [--wait SECONDS] [--json]',
+    flags: [
+      { flag: '--wait', value: 'SECONDS', desc: 'How long to wait for ok, 1..600 (default 90).' },
+    ],
+    output: 'The mcq status object plus opened: { launched, steps: [{ code, atMs }], waitedMs }',
+    notes: [
+      'Already ok: nothing is opened. chrome_not_running, extension_missing or not_signed_in: one portal tab is opened, then status is checked every 2 s.',
+      'Signed out: the extension signs in by itself with the password saved in Chrome (if its Auto sign-in switch is on); mcq never sees a password.',
+      'Still not ok after --wait: exits with that code (10, 11 or 13) and says what is missing. helper_not_registered and agent_access_off are not waited on.',
+      'Progress lines go to stderr. Every other Chrome command takes --open to do this first.',
+    ],
+    examples: ['mcq open', 'mcq open --wait 120 --json'],
   },
   list: {
     summary: 'Open orders, newest first. Read-only.',
@@ -375,6 +390,7 @@ const HELP = {
   ],
   globalFlags: [
     { flag: '--json', desc: 'Machine-readable output: the data object on success, { ok: false, error: { code, message } } on failure.' },
+    { flag: '--open', desc: 'Before the command: if Chrome is closed, the extension is not connected or the portal is signed out, do what mcq open does (wait up to 90 s), then run it. Without --open nothing is opened.' },
     { flag: '-h, --help', desc: 'This help; mcq <command> --help for one command; add --json for the machine-readable form.' },
   ],
   safety: [
@@ -386,7 +402,8 @@ const HELP = {
     'The CLI never sees cookies or tokens; it talks to a helper on 127.0.0.1 with a per-session token.',
   ],
   env: [
-    { name: 'MCQ_BROWSER', desc: 'chrome (default), chromium or both: which browser to register the native host for.' },
+    { name: 'MCQ_BROWSER', desc: 'chrome (default), chromium or both: which browser to register the native host for, and which one mcq open starts.' },
+    { name: 'MCQ_CHROME_USER_DATA_DIR', desc: 'For a Chrome started with --user-data-dir: where to register the native host; mcq open passes it as --user-data-dir.' },
     { name: 'MCQ_PRINTER', desc: 'Receipt printer queue; overrides mcq config.' },
     { name: 'MCQ_TAG_PRINTER', desc: 'Label printer queue for cloth tags; overrides mcq config --tag-printer.' },
   ],
@@ -395,7 +412,7 @@ const HELP = {
   exitCodes: EXIT_CODES,
   errorCodes: ERROR_CODES,
   workflow: [
-    'mcq status            # must say ok',
+    'mcq status --open     # must say ok (opens Chrome on the store if needed)',
     'mcq find 455          # pick the order code',
     'mcq apply --order DEMO01-00406 --to delivered --collect full --method upi            # dry run, check the plan',
     'mcq apply --order DEMO01-00406 --to delivered --collect full --method upi --confirm  # after the user agreed',
@@ -423,7 +440,7 @@ function overviewText() {
   out.push('', HELP.amounts);
   out.push('', 'Exit codes:', ...EXIT_CODES.map(e => `  ${String(e.code).padStart(2)}  ${e.name.padEnd(22)} ${e.meaning}`));
   out.push('', 'Error codes (error.code):', ...Object.entries(ERROR_CODES).map(([k, v]) => `  ${k.padEnd(24)} ${v}`));
-  out.push('', 'Environment:', ...HELP.env.map(e => `  ${e.name.padEnd(12)} ${e.desc}`));
+  out.push('', 'Environment:', ...HELP.env.map(e => `  ${e.name.padEnd(25)} ${e.desc}`));
   out.push('', 'Typical workflow:', ...HELP.workflow.map(w => '  ' + w));
   out.push('', 'Per-command detail and JSON shapes: mcq <command> --help   (machine-readable: mcq --help --json)');
   return out.join('\n');
@@ -435,6 +452,6 @@ function help(cmd, json) {
   return json ? JSON.stringify(HELP, null, 2) : overviewText();
 }
 
-const SHORT_USAGE = 'Usage: mcq <status|list|find|apply|cancel|rebill|print|items|orders list|customers list|leads list|new-order|import-orders|schema|config|uninstall> [options] [--json]\nRun "mcq --help" for everything, or "mcq <command> --help" for one command.';
+const SHORT_USAGE = 'Usage: mcq <status|open|list|find|apply|cancel|rebill|print|items|orders list|customers list|leads list|new-order|import-orders|schema|config|uninstall> [options] [--open] [--json]\nRun "mcq --help" for everything, or "mcq <command> --help" for one command.';
 
 module.exports = { HELP, COMMANDS, EXIT_CODES, ERROR_CODES, help, SHORT_USAGE };

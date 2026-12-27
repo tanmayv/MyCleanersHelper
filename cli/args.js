@@ -18,6 +18,7 @@ const PAGING = { '--page': { value: true }, '--page-size': { value: true }, '--a
 // flag -> { value: bool, repeat: bool }
 const FLAGS = {
   status: {},
+  open: { '--wait': { value: true } },
   list: { '--status': { value: true }, '--limit': { value: true } },
   find: {},
   apply: { '--order': { value: true, repeat: true }, '--to': { value: true }, '--collect': { value: true }, '--method': { value: true },
@@ -82,7 +83,19 @@ function search(opts) {
   return q;
 }
 
+// Commands that never need Chrome: --open makes no sense there.
+const LOCAL = new Set(['open', 'schema', 'config', 'uninstall']);
+const OpenCmd = require('./open.js');
+
+// --open (any Chrome command): open Chrome on the store first and wait until status is ok (cli/open.js).
 function parse(argv, env = {}) {
+  const open = argv.includes('--open');
+  const r = parseCmd(argv.filter(x => x !== '--open'), env);
+  if (open && !r.help && LOCAL.has(r.cmd)) throw new UsageError(`--open is not for "${r.cmd}"` + (r.cmd === 'open' ? ' (it always opens)' : ''));
+  return open ? { ...r, open } : r;
+}
+
+function parseCmd(argv, env = {}) {
   const now = env.now != null ? env.now : Date.now();
   const a = argv.slice();
   let json = false, help = false;
@@ -117,6 +130,15 @@ function parse(argv, env = {}) {
   }
 
   switch (cmd) {
+    case 'open': {
+      if (pos.length) throw new UsageError('open takes no arguments (it only opens the store portal)');
+      let wait = OpenCmd.WAIT_DEFAULT_S;
+      if (opts['--wait'] !== undefined) {
+        if (!/^\d+$/.test(String(opts['--wait'])) || +opts['--wait'] < 1 || +opts['--wait'] > OpenCmd.WAIT_MAX_S) throw new UsageError(`--wait must be 1..${OpenCmd.WAIT_MAX_S} seconds`);
+        wait = +opts['--wait'];
+      }
+      return { cmd, args: { wait }, json, help: false };
+    }
     case 'status':
     case 'uninstall':
       if (pos.length) throw new UsageError(`${cmd} takes no arguments`);
@@ -310,4 +332,4 @@ function parse(argv, env = {}) {
   throw new UsageError('unreachable');
 }
 
-module.exports = { parse, UsageError, USAGE, STATUS_ALIASES, FLAGS, GROUPS, WIRE, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, ALL_LIMIT_DEFAULT };
+module.exports = { parse, LOCAL, UsageError, USAGE, STATUS_ALIASES, FLAGS, GROUPS, WIRE, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, ALL_LIMIT_DEFAULT };

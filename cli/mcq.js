@@ -12,6 +12,7 @@ const Reg = require('../helper/register.js');
 const Print = require('../helper/print.js');
 const Input = require('./orders-input.js');
 const Orders = require('../extension/orders.js');
+const Open = require('./open.js');
 
 // A bit longer than the helper's own limits (helper/host.js TIMEOUT_MS), so the helper's timeout reply arrives first.
 const CALL_TIMEOUT_MS = { apply: 140000, cancel: 140000, rebill: 140000, 'create-orders': 620000, 'orders-list': 140000, 'customers-list': 140000, 'leads-list': 140000, default: 40000 };
@@ -256,6 +257,7 @@ function human(cmd, d) {
       lines.push(`Open orders: ${d.openTotal}` + (d.openTotal ? ' (' + Object.entries(d.open).map(([k, v]) => `${k} ${v}`).join(', ') + ')' : ''));
       return lines.join('\n');
     }
+    case 'open': return [human('status', d), d.opened.launched ? `Opened ${Open.STORE_URL} in Chrome; waited ${Math.round(d.opened.waitedMs / 1000)} s.` : d.code === 'ok' ? 'Already ok: nothing opened.' : 'Nothing opened.'].join('\n');
     case 'uninstall': return d.removed.length ? 'Removed:\n' + d.removed.map(f => '  ' + f).join('\n') + '\nAlso remove the extension in chrome://extensions.'
       + (process.platform === 'win32' ? ' Open a new terminal: this one still has the old PATH.' : '') : 'Nothing to remove.';
     case 'list': return `${d.total} open order(s)` + (d.orders.length < d.total ? `, showing ${d.orders.length}` : '') + '\n' + table(d.orders);
@@ -319,7 +321,8 @@ function firstRun(io) {
   return 0;
 }
 
-async function main(argv, io = { out: s => process.stdout.write(s), err: s => process.stderr.write(s) }) {
+// deps (tests): { launch, sleep, now } for `mcq open` / --open.
+async function main(argv, io = { out: s => process.stdout.write(s), err: s => process.stderr.write(s) }, deps = {}) {
   if (!argv.length && process.platform === 'win32' && Reg.isSea()) return firstRun(io);
   let p;
   try { p = parse(argv); } catch (e) {
@@ -330,7 +333,15 @@ async function main(argv, io = { out: s => process.stdout.write(s), err: s => pr
   }
   if (p.help) { io.out(help(p.cmd, p.json) + '\n'); return 0; }
   const show = (cmd, d) => io.out((p.json ? JSON.stringify(d, null, 2) : human(cmd, d)) + '\n');
+  // Progress goes to stderr, so --json output on stdout stays one object.
+  const openAndWait = wait => Open.openAndWait({ diagnose, launch: deps.launch || (() => Open.launch()), sleep: deps.sleep, now: deps.now,
+    log: line => io.err(`mcq open: ${line}\n`) }, wait);
   try {
+    if (p.cmd === 'open' || (p.open && p.cmd === 'status')) {
+      const d = await openAndWait(p.cmd === 'open' ? p.args.wait : Open.WAIT_DEFAULT_S);
+      show(p.cmd, d); return EXIT[d.code] ?? 1;
+    }
+    if (p.open) { const d = await openAndWait(Open.WAIT_DEFAULT_S); if (d.code !== 'ok') throw new CliError(d.code in EXIT ? d.code : 'error', d.message); }
     if (p.cmd === 'uninstall') { show('uninstall', Reg.unregister()); return 0; }
     if (p.cmd === 'schema') { io.out(JSON.stringify(Orders.schema(p.args.kind), null, 2) + '\n'); return 0; }   // local, always JSON
     if (p.cmd === 'status') { const d = await diagnose(); show('status', d); return EXIT[d.code] ?? 1; }
