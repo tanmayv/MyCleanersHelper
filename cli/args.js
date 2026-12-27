@@ -23,6 +23,9 @@ const FLAGS = {
   apply: { '--order': { value: true, repeat: true }, '--to': { value: true }, '--collect': { value: true }, '--method': { value: true },
     '--print': {}, '--dry-run': {}, '--confirm': {} },
   cancel: { '--order': { value: true, repeat: true }, '--reason': { value: true }, '--dry-run': {}, '--confirm': {} },
+  rebill: { '--order': { value: true }, '--final-total': { value: true }, '--discount-percent': { value: true }, '--discount-amount': { value: true },
+    '--express-percent': { value: true }, '--no-express': {}, '--discount-reason': { value: true }, '--to': { value: true }, '--collect': { value: true },
+    '--method': { value: true }, '--print': {}, '--dry-run': {}, '--confirm': {} },
   print: { '--order': { value: true, repeat: true }, '--bill': {}, '--tag': {}, '--text': {} },
   config: { '--printer': { value: true }, '--tag-printer': { value: true }, '--brand': { value: true }, '--store-name': { value: true }, '--address': { value: true } },
   items: { '--service': { value: true }, '--search': { value: true }, '--all': {} },
@@ -180,6 +183,34 @@ function parse(argv, env = {}) {
         if (!r || r.length > 200 || /[\x00-\x1f\x7f]/.test(r)) throw new UsageError('--reason must be 1..200 characters, no control characters');
         args.reason = r;
       }
+      return { cmd, args, json, help: false };
+    }
+    case 'rebill': {
+      if (pos.length) throw new UsageError(`unexpected argument "${pos[0]}" (use --order)`);
+      const order = String(opts['--order'] || '').trim();
+      if (!order) throw new UsageError('rebill needs --order <code|challan>');
+      if (opts['--confirm'] && opts['--dry-run']) throw new UsageError('use either --dry-run or --confirm, not both');
+      const bill = ['--final-total', '--discount-percent', '--discount-amount'].filter(f => opts[f] !== undefined);
+      if (bill.length > 1) throw new UsageError(`give only one of --final-total, --discount-percent, --discount-amount (got ${bill.join(', ')})`);
+      if (opts['--express-percent'] !== undefined && opts['--no-express']) throw new UsageError('use either --express-percent or --no-express');
+      if (!bill.length && opts['--express-percent'] === undefined && !opts['--no-express']) throw new UsageError('rebill needs a bill change: --final-total, --discount-percent, --discount-amount, --express-percent or --no-express');
+      const to = opts['--to'] === undefined ? 'keep' : String(opts['--to']).toLowerCase();
+      if (!['keep', 'processing', 'ready', 'delivered'].includes(to)) throw new UsageError('--to must be keep, processing, ready or delivered');
+      let collect = null;
+      if (opts['--collect'] !== undefined) {
+        collect = String(opts['--collect']).trim().toLowerCase();
+        if (collect !== 'full' && !RUPEES.test(collect)) throw new UsageError('--collect must be "full" or rupees with up to 2 decimals');
+        if (collect !== 'full' && Math.round(parseFloat(collect) * 100) === 0) collect = null;
+      }
+      const method = opts['--method'] === undefined ? null : String(opts['--method']).toLowerCase();
+      if (method && !['upi', 'cash'].includes(method)) throw new UsageError('--method must be upi or cash');
+      if (collect && !method) throw new UsageError('--collect needs --method upi or --method cash');
+      if (!collect && method) throw new UsageError('--method given without --collect');
+      const reason = opts['--discount-reason'];
+      if (reason !== undefined && (!String(reason).trim() || String(reason).length > 200)) throw new UsageError('--discount-reason must be 1..200 characters');
+      const args = { order, to, collect, method, print: !!opts['--print'], confirm: !!opts['--confirm'], no_express: !!opts['--no-express'] };
+      const map = { '--final-total': 'final_total', '--discount-percent': 'discount_percent', '--discount-amount': 'discount_amount', '--express-percent': 'express_percent', '--discount-reason': 'discount_reason' };
+      for (const [f, k] of Object.entries(map)) if (opts[f] !== undefined) args[k] = String(opts[f]).trim();
       return { cmd, args, json, help: false };
     }
     case 'print': {

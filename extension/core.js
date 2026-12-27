@@ -10,7 +10,8 @@
   // Portal order statuses that still need work at the counter (from the portal bundle's ORDER_STATUSES).
   const OPEN_STATUSES = ['pending', 'pickup_scheduled', 'picked_up', 'processing', 'ready_for_delivery', 'out_for_delivery'];
   // Panel targets -> portal status values. 'ready' is the portal's "Ready for Delivery" ("Ready for pickup" in the panel).
-  const TARGETS = { ready: 'ready_for_delivery', deliv: 'delivered' };
+  // proc is used only by mcq rebill (to bring a re-created order back to Processing); the panel offers ready and deliv.
+  const TARGETS = { proc: 'processing', ready: 'ready_for_delivery', deliv: 'delivered' };
   const METHODS = { UPI: 'upi', Cash: 'cash' };            // panel label -> portal payment method
   const METHOD_LABEL = { upi: 'UPI', cash: 'Cash' };
 

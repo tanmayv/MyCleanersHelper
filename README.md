@@ -185,6 +185,33 @@ mcq cancel --order 455                                   # dry run: what would b
 mcq cancel --order 455 --reason "Customer did not come" --confirm
 ```
 
+### Re-bill an order at a negotiated price
+
+The portal locks an order's bill when the order is created (`PATCH /orders/{id}/billing` answers *This bill was already given to the customer and cannot be changed*). So when a customer negotiates at delivery, `mcq rebill` **creates the order again with the new bill and cancels the old one**. It is a **dry run unless `--confirm`**.
+
+- **Challan:** the old base challan with the next suffix, matching the paper register: `455` → `455-2` → `455-3`. Re-billing `455-2` gives `455-3`. The suffix is counted over every order with that base (leading zeros and case ignored); gaps are not reused.
+- **Same order, new bill:** same customer, items, notes, delivery and due date (today if it has passed). Express and discount stay as they were unless you change them: `--final-total` (the agreed total, solved to an exact discount as in [New orders](#new-orders)), `--discount-percent`, `--discount-amount`, `--express-percent` or `--no-express`. Items are priced from today's price list (warning `price_changed` if a price moved).
+- **Order of writes on `--confirm`:**
+  1. Re-read the old order.
+  2. Create the new one.
+  3. Check that its total is the planned one.
+  4. Cancel the old one, with the reason *Re-billed as &lt;new code&gt; (challan &lt;new&gt;)*.
+  5. Status, payment and print on the new order, as `mcq apply` does.
+
+  Any failure stops the run. The old order is cancelled only after the new one exists with the right total, so the customer always has an open order. `current` in the output names the order that is valid now.
+- **Refused, nothing written:**
+  - `has_payments`: the order has a payment.
+  - `bill_closed`: the order is delivered or cancelled.
+  - `rebill_unsupported_items`: custom, starch or home-cleaning lines, or items no longer on the price list.
+  - `no_bill_change`: the bill would not change.
+  - `discount_not_exact`: no discount step gives the asked total.
+- `--to keep` (the default) brings the new order back to the old order's status. Use `--to ready` or `--to delivered`, with `--collect full|Rs --method upi|cash` and `--print`, to finish at the counter in one go.
+
+```sh
+mcq rebill --order 455 --final-total 300                                          # dry run: old bill, new bill, 455-2, steps
+mcq rebill --order 455 --final-total 300 --to delivered --collect full --method upi --print --confirm
+```
+
 ### Lists: orders, customers, Pickups & Leads
 
 Read-only. Every list answers `--json` with one envelope:

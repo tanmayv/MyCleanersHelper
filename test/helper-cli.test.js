@@ -361,3 +361,32 @@ test('cli: cancel end to end (CLI -> helper -> agent -> real api.js on the fake 
     assert.deepEqual(fp.audit(), []);
   } finally { h.close(); }
 });
+
+test('cli: rebill end to end (CLI -> helper -> agent -> real api.js on the fake portal): dry run, confirm, refusal exit codes', async () => {
+  const Agent = require('../extension/agent.js');
+  const Api = require('../extension/api.js');
+  const Fake = require('./fakeportal.js');
+  const fp = Fake.create(), api = Api.create(fp.fetch);
+  const env = sandbox('rb-');
+  const chrome = fakeChrome(msg => Agent.run({ api, lock: { run: fn => fn() } }, msg.cmd, msg.args));
+  const h = await Host.start({ input: chrome.input, output: chrome.output, dataDir: env.MCQ_DATA_DIR });
+  const byChallan = c => [...fp.db.values()].find(o => o.challanNumber === c);
+  try {
+    let r = await runCli(['new-order', '--challan', '1501', '--name', 'Rebill Sample', '--phone', '9800000041', '--item', 'dry_cleaning/men/shirt=3', '--confirm'], env);
+    assert.equal(r.code, 0, r.err + r.out);
+    const old = byChallan('1501');
+    r = await runCli(['rebill', '--order', '1501', '--final-total', '250'], env);
+    assert.equal(r.code, 0, r.err); assert.match(r.out, /DRY RUN[\s\S]*Old: .*challan 1501[\s\S]*total ₹297\.00[\s\S]*New: challan 1501-2[\s\S]*total ₹250\.00[\s\S]*1\. create the new order[\s\S]*3\. cancel the old order/);
+    assert.equal(byChallan('1501-2'), undefined); assert.equal(old.status, 'picked_up');
+    r = await runCli(['--json', 'rebill', '--order', '1501', '--final-total', '300'], env);
+    assert.equal(r.code, 1, 'a refused dry run exits 1'); assert.equal(JSON.parse(r.out).plan.refusal.code, 'bad_discount');
+    r = await runCli(['rebill', '--order', '1501', '--final-total', '250', '--to', 'ready', '--confirm'], env);
+    assert.equal(r.code, 0, r.err + r.out); assert.match(r.out, /ok {3}create the new order[\s\S]*ok {3}cancel the old order[\s\S]*Re-billed: .* is cancelled, DEMO01-\d+ \(challan 1501-2\) is the current order/);
+    assert.deepEqual([old.status, byChallan('1501-2').status, byChallan('1501-2').totalInPaise], ['cancelled', 'ready_for_delivery', 25000]);
+    r = await runCli(['rebill', '--order', '1501'], env);
+    assert.equal(r.code, 2, 'usage error: no bill change');
+    r = await runCli(['rebill', '--help'], env);
+    for (const s of ['DRY RUN unless --confirm', '455 -> 455-2 -> 455-3', 'has_payments', 'Examples:']) assert.ok(r.out.includes(s), s);
+    assert.deepEqual(fp.audit(), []);
+  } finally { h.close(); }
+});

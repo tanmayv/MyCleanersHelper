@@ -14,8 +14,8 @@ const VERSION = require('../package.json').version;
 const MAX_BODY = 512 * 1024;          // an import of up to 200 orders
 const MAX_INFLIGHT = 8;
 const MAX_FROM_CHROME = 8 * 1024 * 1024;
-const COMMANDS = new Set(['ping', 'status', 'list', 'find', 'apply', 'cancel', 'print', 'items', 'create-orders', 'orders-list', 'customers-list', 'leads-list']);
-const TIMEOUT_MS = { apply: 130000, cancel: 130000, 'create-orders': 610000, 'orders-list': 130000, 'customers-list': 130000, 'leads-list': 130000, default: 35000 };
+const COMMANDS = new Set(['ping', 'status', 'list', 'find', 'apply', 'cancel', 'rebill', 'print', 'items', 'create-orders', 'orders-list', 'customers-list', 'leads-list']);
+const TIMEOUT_MS = { apply: 130000, cancel: 130000, rebill: 130000, 'create-orders': 610000, 'orders-list': 130000, 'customers-list': 130000, 'leads-list': 130000, default: 35000 };
 
 // The folder `mcq` reads the endpoint from: one definition, in register.js.
 const defaultDataDir = () => require('./register.js').defaultDataDir();

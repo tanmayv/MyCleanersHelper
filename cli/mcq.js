@@ -14,7 +14,7 @@ const Input = require('./orders-input.js');
 const Orders = require('../extension/orders.js');
 
 // A bit longer than the helper's own limits (helper/host.js TIMEOUT_MS), so the helper's timeout reply arrives first.
-const CALL_TIMEOUT_MS = { apply: 140000, cancel: 140000, 'create-orders': 620000, 'orders-list': 140000, 'customers-list': 140000, 'leads-list': 140000, default: 40000 };
+const CALL_TIMEOUT_MS = { apply: 140000, cancel: 140000, rebill: 140000, 'create-orders': 620000, 'orders-list': 140000, 'customers-list': 140000, 'leads-list': 140000, default: 40000 };
 
 const rs = p => '₹' + (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const EXIT = { ok: 0, error: 1, usage: 2, chrome_not_running: 10, extension_missing: 11, helper_not_registered: 12, not_signed_in: 13, agent_access_off: 14 };
@@ -187,6 +187,37 @@ function ordersText(d) {
   else out.push(`Created ${d.created}, failed ${d.failed}.`);
   return out.join('\n');
 }
+/* ---------- Re-bill ---------- */
+const billLine = b => [`subtotal ${rs(b.subtotalPaise)}`, b.discountPaise ? `discount ${b.discountPercent}% -${rs(b.discountPaise)}` : '',
+  b.expressPercent ? `express +${b.expressPercent}% ${rs(b.expressFeePaise)}` : '', b.gstPaise ? `GST ${rs(b.gstPaise)}` : '', `total ${rs(b.totalPaise)}`].filter(Boolean).join(' · ');
+const STEP_TEXT = { create: 'create the new order', verify_total: 'check its total', cancel_old: 'cancel the old order' };
+function rebillText(d) {
+  const p = d.plan, o = p.old, n = p.new, out = [];
+  if (d.dryRun) out.push('DRY RUN, nothing was changed.');
+  out.push(`Old: ${o.code} · challan ${o.challan || '-'} · ${o.customer} (${o.phone}) · ${o.status}`, `    ${billLine(o.bill)}`);
+  if (n.bill && n.items.length) out.push(`New: challan ${n.challan || '-'} · due ${n.due}`, ...n.items.map(l => '    ' + `${l.key}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`} = ${rs(l.amountPaise)}`), `    ${billLine(n.bill)}`
+    + (n.extras && n.extras.discountReason ? ` (${n.extras.discountReason})` : ''));
+  for (const w of p.warnings || []) out.push('    ~ ' + issue(w));
+  if (p.refusal) {
+    out.push(`REFUSED ${issue(p.refusal)}` + (p.refusal.nearestPaise ? ` (nearest: ${p.refusal.nearestPaise.map(rs).join(', ')})` : ''), 'Nothing was changed.');
+    return out.join('\n');
+  }
+  if (d.dryRun) {
+    out.push('Steps on --confirm:', ...p.steps.map((s, i) => `  ${i + 1}. ` + (STEP_TEXT[s] || (s.startsWith('status:') ? `move the new order to ${s.slice(7)}` : s.startsWith('pay:') ? `collect ${rs(+s.split(':')[1])} by ${s.split(':')[2]}` : 'print the new bill'))),
+      `Cancel reason: "${p.cancelReason}"`, 'Re-run with --confirm to re-bill. The old order is cancelled only after the new one exists with this total.');
+    return out.join('\n');
+  }
+  for (const s of d.steps) out.push(`  ${s.result === 'ok' ? 'ok  ' : 'FAIL'} ${STEP_TEXT[s.step] || s.step}${s.code ? ` (${s.code})` : ''}${s.error ? `: ${issue(s.error)}` : ''}`);
+  if (d.apply) out.push(...d.apply.results.map(r => `  ${r.status === 'error' || r.pay === 'error' || r.pay === 'skipped' ? 'FAIL' : 'ok  '} ${r.code}: ` + [r.status === 'ok' ? 'status changed' : r.status === 'error' ? 'status failed: ' + r.statusErr : '',
+    r.pay === 'ok' ? `paid ${rs(r.paidPaise)}` : r.pay === 'error' || r.pay === 'skipped' ? 'payment failed: ' + r.payErr : ''].filter(Boolean).join('; ')));
+  if (d.apply && (d.apply.printedVia || d.apply.printError)) out.push(printedNote(d.apply));
+  else if (d.printedVia || d.printError) out.push(printedNote(d));
+  out.push(d.oldCancelled ? `Re-billed: ${o.code} is cancelled, ${d.current} (challan ${n.challan}) is the current order.`
+    : d.newOrder ? `STOPPED: ${d.newOrder.code} was created but ${o.code} is still open. Current order: ${d.current}. ${d.error ? d.error.message : ''}`
+      : `Nothing was changed: ${d.error ? issue(d.error) : 'stopped'}. Current order: ${d.current}.`);
+  if (d.apply && d.apply.receipt) out.push('', d.apply.receipt);
+  return out.join('\n');
+}
 const ordersFailed = d => !!(d.totals.invalid || d.failed || d.refused);
 
 /* ---------- Lists (orders / customers / leads) ---------- */
@@ -239,6 +270,7 @@ function human(cmd, d) {
         r.status === 'ok' ? 'status changed' : r.status === 'error' ? 'status failed: ' + r.statusErr : '',
         r.pay === 'ok' ? `paid ${rs(r.paidPaise)}${r.already ? ' (already recorded)' : ''}` + (r.balAfterPaise != null ? `, balance now ${rs(r.balAfterPaise)}` : '') : r.pay === 'error' || r.pay === 'skipped' ? 'payment failed: ' + r.payErr : '',
       ].filter(Boolean).join('; ')), ...(d.printedVia || d.printError ? [printedNote(d)] : []), ...(d.receipt ? ['', d.receipt] : [])].join('\n');
+    case 'rebill': return rebillText(d);
     case 'cancel': {
       const word = { cancel: 'will cancel', skip: 'skip: already cancelled', refuse: 'REFUSED' };
       const lines = d.plan.items.map(i => `  ${i.code} · challan ${i.challan || '-'} · ${i.customer} · ${i.status} · total ${rs(i.totalPaise)}`
@@ -315,6 +347,7 @@ async function main(argv, io = { out: s => process.stdout.write(s), err: s => pr
     }
     const data = await call(p.wire || p.cmd, p.args);
     show(p.cmd, data);
+    if (p.cmd === 'rebill') return data.refused || data.failed ? 1 : 0;
     if (p.cmd === 'cancel') return (data.dryRun ? data.plan.items.some(i => i.action === 'refuse') : data.refused + data.failed > 0) ? 1 : 0;
     return p.cmd === 'apply' && data.failed ? 1 : 0;
   } catch (e) {

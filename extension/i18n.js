@@ -22,6 +22,9 @@
       case 'orders': return e.refused ? `Did not create new orders${list(e.codes)}: ${e.invalid} with problems`
         : `Created ${e.created === 1 ? '1 new order' : `${e.created | 0} new orders`}${list(e.codes)}${e.failed || e.invalid ? ` · ${(e.failed | 0) + (e.invalid | 0)} not created` : ''}`;
       case 'cancel_preview': return `Checked cancelling${list(e.codes)}, nothing changed`;
+      case 'rebill_preview': return `Checked a new bill${list(e.codes)}, nothing changed`;
+      case 'rebill': return e.rebilled ? `Re-billed${list(e.codes)}${e.totalPaise != null ? ` · new total ${rupees(e.totalPaise)}` : ''}${e.failed ? ' · a later step failed' : ''}`
+        : e.created ? `Re-bill stopped${list(e.codes)}: new order made, old one still open` : `Re-bill not done${list(e.codes)}`;
       case 'cancel': return e.cancelled ? `Cancelled ${e.cancelled === 1 ? '1 order' : `${e.cancelled} orders`}${list(e.codes)}${e.notCancelled ? ` · ${e.notCancelled} not cancelled` : ''}`
         : `Cancelled nothing${e.notCancelled ? ` · ${e.notCancelled} not cancelled` : ''}`;
       case 'apply': {
@@ -45,6 +48,9 @@
       case 'orders': return e.refused ? `नए ऑर्डर नहीं बनाए${list(e.codes)}: ${e.invalid} में दिक्कत`
         : `${e.created | 0} नए ऑर्डर बनाए${list(e.codes)}${e.failed || e.invalid ? ` · ${(e.failed | 0) + (e.invalid | 0)} नहीं बने` : ''}`;
       case 'cancel_preview': return `रद्द करना जाँचा${list(e.codes)}, कुछ नहीं बदला`;
+      case 'rebill_preview': return `नया बिल जाँचा${list(e.codes)}, कुछ नहीं बदला`;
+      case 'rebill': return e.rebilled ? `नया बिल बनाया${list(e.codes)}${e.totalPaise != null ? ` · नया कुल ${rupees(e.totalPaise)}` : ''}${e.failed ? ' · बाद का एक कदम विफल' : ''}`
+        : e.created ? `नया बिल अधूरा${list(e.codes)}: नया ऑर्डर बना, पुराना अभी खुला है` : `नया बिल नहीं बना${list(e.codes)}`;
       case 'cancel': return e.cancelled ? `${e.cancelled} ऑर्डर रद्द किए${list(e.codes)}${e.notCancelled ? ` · ${e.notCancelled} रद्द नहीं हुए` : ''}`
         : `कुछ रद्द नहीं हुआ${e.notCancelled ? ` · ${e.notCancelled} रद्द नहीं हुए` : ''}`;
       case 'apply': {

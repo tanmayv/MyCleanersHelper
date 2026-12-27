@@ -41,6 +41,11 @@ const ERROR_CODES = {
   has_payments: 'cancel: the order has a payment recorded; mcq never cancels paid orders (cancel it in the portal).',
   order_changed: 'cancel: the order changed between the plan and the cancel request; run the dry run again.',
   cancel_failed: 'cancel: the portal accepted the request but the order is not cancelled.',
+  bill_closed: 'rebill: the order is delivered or cancelled; its bill can no longer be replaced.',
+  rebill_unsupported_items: 'rebill: the order has lines mcq cannot order again (custom, starch, home cleaning or items no longer on the price list); change it in the portal.',
+  rebill_no_challan: 'rebill: the order has no challan, or the suffixed challan would be too long.',
+  no_bill_change: 'rebill: the new bill would equal the current one; nothing to re-bill.',
+  rebill_total_mismatch: 'rebill: the new order was created but its total is not the planned one; the old order was NOT cancelled and is still current (cancel the new one with mcq cancel).',
   duplicate_order: 'An order is named twice.',
   bad_method: 'A payment needs --method upi or cash.',
   bad_query: 'find needs a query.',
@@ -150,6 +155,35 @@ const COMMANDS = {
       'Exit 1 when any order was refused or failed (dry run: when any would be refused); the other orders are still cancelled.',
     ],
     examples: ['mcq cancel --order 455', 'mcq cancel --order 455 --order DEMO01-00412 --reason no-show --confirm --json'],
+  },
+  rebill: {
+    summary: 'Replace an unpaid order\'s bill with a negotiated one: the portal locks bills, so the order is created again with the new bill and the old one is cancelled. DRY RUN unless --confirm.',
+    usage: 'mcq rebill --order <code|challan> (--final-total Rs | --discount-percent N | --discount-amount Rs | --express-percent N | --no-express) [--discount-reason T] [--to keep|processing|ready|delivered] [--collect full|Rs --method upi|cash] [--print] [--dry-run|--confirm] [--json]',
+    flags: [
+      { flag: '--order', value: 'KEY', desc: 'Order code or challan of one open, unpaid order.' },
+      { flag: '--final-total', value: 'Rs', desc: 'The agreed total in whole rupees; mcq finds the discount (0.1% steps) that gives exactly this total, or refuses with the nearest totals (discount_not_exact).' },
+      { flag: '--discount-percent', value: 'N', desc: 'Discount 0..100 in steps of 0.1, replacing the old discount.' },
+      { flag: '--discount-amount', value: 'Rs', desc: 'Rupees off the subtotal.' },
+      { flag: '--express-percent', value: 'N', desc: 'Express markup (turns express on). Without it the old order\'s express setting is kept.' },
+      { flag: '--no-express', value: null, desc: 'Turn express off.' },
+      { flag: '--discount-reason', value: 'T', desc: 'Reason shown on the bill (1..200 characters).' },
+      { flag: '--to', value: 'S', desc: 'Status for the new order: keep (default: the old order\'s status), processing, ready or delivered. New orders start picked up and are moved step by step.' },
+      { flag: '--collect', value: 'full|Rs', desc: 'Payment on the new order after the re-bill, with --method upi|cash.' },
+      { flag: '--method', value: 'M', desc: 'upi or cash, for --collect.' },
+      { flag: '--print', value: null, desc: 'Print the new final bill.' },
+      { flag: '--dry-run', value: null, desc: 'Default: show the old bill, the new bill, the new challan and the steps; writes nothing.' },
+      { flag: '--confirm', value: null, desc: 'Do it: create the new order, check its total, cancel the old one, then status, payment and print on the new one. Any failure stops the run.' },
+    ],
+    output: 'dry run: { dryRun: true, refused, plan: { old: { id, code, challan, status, customer, phone, version, items, bill }, new: { challan, due, bill, extras, items }, steps, to, collectPaise, method, print, cancelReason, warnings, refusal } }\n'
+      + 'confirm: { dryRun: false, refused, plan, steps: [{ step, result, error? }], current, newOrder: { id, code, challan }, oldCancelled, failed, error?: { step, code, message }, apply? }',
+    notes: [
+      'The new challan is the old base challan with the next free suffix: 455 -> 455-2 -> 455-3; re-billing 455-2 gives 455-3. It matches the number in the paper register.',
+      'Same customer, items, notes, delivery and due date (today if it has passed); express and discount stay as they were unless a flag changes them. Items are priced from today\'s price list (warning price_changed when that differs).',
+      'Refused: paid orders (has_payments), delivered or cancelled orders (bill_closed), lines mcq cannot order (rebill_unsupported_items), an unchanged bill (no_bill_change).',
+      'The old order is cancelled only after the new one exists with the planned total, with the reason "Re-billed as <new code> (challan <new>)". current in the output names the order that is valid now.',
+      'Exit 1 when refused or when any step failed.',
+    ],
+    examples: ['mcq rebill --order 455 --final-total 300', 'mcq rebill --order 455 --final-total 300 --to delivered --collect full --method upi --print --confirm --json'],
   },
   print: {
     summary: 'Print the final bill and/or the cloth tags of orders as the portal has them now. Never changes status or payment.',
@@ -401,6 +435,6 @@ function help(cmd, json) {
   return json ? JSON.stringify(HELP, null, 2) : overviewText();
 }
 
-const SHORT_USAGE = 'Usage: mcq <status|list|find|apply|print|items|orders list|customers list|leads list|new-order|import-orders|schema|config|uninstall> [options] [--json]\nRun "mcq --help" for everything, or "mcq <command> --help" for one command.';
+const SHORT_USAGE = 'Usage: mcq <status|list|find|apply|cancel|rebill|print|items|orders list|customers list|leads list|new-order|import-orders|schema|config|uninstall> [options] [--json]\nRun "mcq --help" for everything, or "mcq <command> --help" for one command.';
 
 module.exports = { HELP, COMMANDS, EXIT_CODES, ERROR_CODES, help, SHORT_USAGE };

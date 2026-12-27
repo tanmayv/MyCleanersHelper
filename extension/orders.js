@@ -330,6 +330,58 @@
     return rows;
   }
 
+  /* ---------- Re-bill (mcq rebill) ----------
+   * The portal locks a bill when the order is created, so a negotiated price is a new order with the same items and the
+   * challan's next suffix: 455 -> 455-2 -> 455-3 (re-billing 455-2 also gives 455-3). The suffix is counted over every
+   * order whose challan has the same base (leading zeros and case ignored, as for duplicates); gaps are not reused. */
+  const SUFFIX_RE = /^(.+?)-(\d{1,3})$/;
+  const challanBase = c => { const s = String(c == null ? '' : c).trim(), m = SUFFIX_RE.exec(s); return m ? { base: m[1], n: Math.max(1, +m[2]) } : { base: s, n: 1 }; };
+  function nextChallan(challan, allChallans) {
+    const { base } = challanBase(challan), key = challanKey(base);
+    if (!key) throw new McqError('rebill_no_challan', 'The order has no challan to suffix');
+    let max = 1;
+    for (const c of allChallans || []) { const b = challanBase(c); if (challanKey(b.base) === key) max = Math.max(max, b.n); }
+    const next = `${base}-${max + 1}`;
+    if (next.length > MAX_CHALLAN) throw new McqError('rebill_no_challan', `challan ${next} is longer than ${MAX_CHALLAN} characters`);
+    return next;
+  }
+
+  /* A portal order (GET /orders/{id}) back to a new-order row: same customer, items, notes, delivery, express and
+   * discount, due date kept (or today if it has passed). -> { row, unsupported: [text], warnings: [{ code, message }] }.
+   * Lines mcq cannot order (custom, starch, home cleaning, or no longer on the price list) are listed in unsupported. */
+  function rowFromOrder(raw, cat, today) {
+    const md = (raw && raw.metadata) || {}, unsupported = [], warnings = [], items = [];
+    for (const it of Array.isArray(raw.items) ? raw.items : []) {
+      const si = it.serviceItem || {}, label = `${it.quantity ?? ''} ${Core.customTitle(it) || si.name || 'item'}`.trim();
+      const c = cat.byId.get(String(it.serviceItemId || si.id || ''));
+      if (!c || !c.supported) { unsupported.push(label); continue; }
+      if (c.pricingType === 'variable') {
+        const kg = typeof it.finalizedQuantity === 'number' ? it.finalizedQuantity : it.estimatedQuantity, pcs = it.garmentCount;
+        if (!isNum(kg) || !Number.isInteger(pcs)) { unsupported.push(label); continue; }
+        items.push({ item: c.key, kg, pieces: pcs });
+      } else items.push({ item: c.key, qty: it.quantity });
+      if (Number.isInteger(it.priceInPaise) && it.priceInPaise !== c.pricePaise) warnings.push(err('price_changed', `${c.key}: was ${Core.rs(it.priceInPaise)}, the price list now says ${Core.rs(c.pricePaise)} (the new order uses the price list)`, 'items'));
+    }
+    const due0 = raw.scheduledDeliveryAt ? istDate(new Date(raw.scheduledDeliveryAt)) : '';
+    const row = { challan: '', name: String(raw.customerDisplayName || (md.walkInCustomer && md.walkInCustomer.name) || '').trim(),
+      phone: Core.phoneNational(raw.customerPhone || (md.walkInCustomer && md.walkInCustomer.phone) || ''), items };
+    if (raw.notes) row.notes = String(raw.notes);
+    row.due = due0 && due0 >= today ? due0 : today;
+    if (raw.isExpress) { row.express = 'yes'; if (raw.expressPercent > 0) row.express_percent = String(raw.expressPercent); }
+    if (raw.discountPercent > 0) row.discount_percent = String(raw.discountPercent);
+    const reason = md.discount && typeof md.discount.reason === 'string' ? md.discount.reason.trim() : '';
+    if (reason && raw.discountPercent > 0) row.discount_reason = reason;
+    if (md.deliveryPreference === 'delivery') {
+      const a = md.deliveryAddress || raw.address || null;
+      row.delivery = 'home';
+      if (a) row.address = { line1: a.line1 || '', ...(a.line2 ? { line2: a.line2 } : {}), city: a.city || '', postalCode: a.postalCode || '' };
+    }
+    return { row, unsupported, warnings };
+  }
+  // The bill as the portal has it on an order.
+  const orderBill = raw => ({ subtotalPaise: raw.subtotalInPaise | 0, discountPercent: raw.discountPercent || 0, discountPaise: raw.discountInPaise | 0,
+    expressPercent: raw.isExpress ? raw.expressPercent || 0 : 0, expressFeePaise: raw.expressFeeInPaise | 0, gstPaise: raw.taxInPaise | 0, totalPaise: raw.totalInPaise | 0 });
+
   /* ---------- Request ---------- */
   // The POST /orders/walk-in body, field for field as the portal's New Order screen sends it for a store walk-in
   // (express, discount, payment now and home delivery as on its Extras & Payment step). store: { gstMode }.
@@ -453,6 +505,6 @@
       oneOf: [{ type: 'array', minItems: 1, maxItems: MAX_ROWS, items: one }, { type: 'object', required: ['orders'], additionalProperties: false, properties: { orders: { type: 'array', minItems: 1, maxItems: MAX_ROWS, items: one } } }] };
   }
 
-  return { MAX_ROWS, MAX_LINES, SERVICES, ROW_FIELDS, bill, discountFor, roundRupee, slug, catalog, suggest, findItem, levenshtein, normPhone, validPhone, challanKey, istDate, addDays, dueIso,
+  return { MAX_ROWS, MAX_LINES, SERVICES, ROW_FIELDS, bill, discountFor, roundRupee, challanBase, nextChallan, rowFromOrder, orderBill, slug, catalog, suggest, findItem, levenshtein, normPhone, validPhone, challanKey, istDate, addDays, dueIso,
     checkLine, checkRows, applyPortal, body, idemKey, fnv, rowView, totals, create, schema };
 });
