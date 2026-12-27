@@ -221,7 +221,7 @@ mcq cancel --order 455 --reason "Customer did not come" --confirm
 The portal locks an order's bill when the order is created (`PATCH /orders/{id}/billing` answers *This bill was already given to the customer and cannot be changed*). So when a customer negotiates at delivery, `mcq rebill` **creates the order again with the new bill and cancels the old one**. It is a **dry run unless `--confirm`**.
 
 - **Challan:** the old base challan with the next suffix, matching the paper register: `455` → `455-2` → `455-3`. Re-billing `455-2` gives `455-3`. The suffix is counted over every order with that base (leading zeros and case ignored); gaps are not reused.
-- **Same order, new bill:** same customer, items, notes, delivery and due date (today if it has passed). Express and discount stay as they were unless you change them: `--final-total` (the agreed total, solved to an exact discount as in [New orders](#new-orders)), `--discount-percent`, `--discount-amount`, `--express-percent` or `--no-express`. Items are priced from today's price list (warning `price_changed` if a price moved).
+- **Same order, new bill:** same customer, items, notes, delivery and due date (today if it has passed). Express and discount stay as they were unless you change them: `--final-total` (the agreed total, solved to an exact discount as in [New orders](#new-orders)), `--discount-percent`, `--discount-amount`, `--express-percent` or `--no-express`. Items are priced from today's price list (warning `price_changed` if a price moved). Typed lines (*Custom Item* such as *JACKET (DC)*, *Custom Home Cleaning*, *Starch Service*) are copied with the same text, quantity and price per unit.
 - **Order of writes on `--confirm`:**
   1. Re-read the old order.
   2. Create the new one.
@@ -233,7 +233,7 @@ The portal locks an order's bill when the order is created (`PATCH /orders/{id}/
 - **Refused, nothing written:**
   - `has_payments`: the order has a payment.
   - `bill_closed`: the order is delivered or cancelled.
-  - `rebill_unsupported_items`: custom, starch or home-cleaning lines, or items no longer on the price list.
+  - `rebill_unsupported_items`: items no longer on the price list, other items without a list price, or a typed line without text or price.
   - `no_bill_change`: the bill would not change.
   - `discount_not_exact`: no discount step gives the asked total.
 - `--to keep` (the default) brings the new order back to the old order's status. Use `--to ready` or `--to delivered`, with `--collect full|Rs --method upi|cash` and `--print`, to finish at the counter in one go.
@@ -275,7 +275,7 @@ mcq leads list --status new --status contacted --type service_lead
 - `input: "qty"`: per piece. Write `KEY=3`, or in JSON `{ "item": KEY, "qty": 3 }`.
 - `input: "kg+pieces"`: laundry by weight. Write `KEY=2.5kg:12` (weight 2.5 kg, 12 garments), or in JSON `{ "item": KEY, "kg": 2.5, "pieces": 12 }`. Price = kg × rate, as in the portal.
 
-An unknown key is refused (`unknown_item`) with the closest keys in `suggestions`. The pricelist id also works as a key. Only laundry, dry cleaning and steam ironing items with a list price can be ordered. Custom, starch and home-cleaning lines need a typed price or description, so they are refused (`item_not_supported`, see `mcq items --all`).
+An unknown key is refused (`unknown_item`) with the closest keys in `suggestions`. The pricelist id also works as a key. Laundry, dry cleaning and steam ironing items with a list price take `qty` (or `kg` and `pieces`). The portal's **typed items** (*Custom Item*, *Custom Home Cleaning* and *Starch Service*, shown as *typed price* in `mcq items`) take a description and a price per unit instead, in `--input` JSON or a JSON import file (CSV cannot hold them): `{ "item": "custom/custom/custom-item", "qty": 2, "description": "JACKET (DC)", "price": "150" }`. That line is 2 × ₹150, and the bill shows *JACKET (DC)*. A typed item may appear several times with different descriptions (`bad_description`, `bad_price` for missing or wrong values). Other items without a list price are refused (`item_not_supported`, see `mcq items --all`).
 
 **Fields** (`mcq schema new-order` prints the JSON Schema):
 

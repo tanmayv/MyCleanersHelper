@@ -146,7 +146,9 @@ function config(set) {
 }
 
 /* ---------- New orders ---------- */
-const lineText = l => `${l.item}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`} = ${rs(l.amountPaise)}`;
+// Typed lines (custom, starch) by their text, as the bill shows them: "JACKET (DC)" (custom/custom/custom-item) x2 @ ₹150.00.
+const typedText = (key, l) => `"${l.description}" (${key}) x${l.qty} @ ${rs(l.unitPaise)}`;
+const lineText = l => (l.description ? typedText(l.item, l) : `${l.item}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`}`) + ` = ${rs(l.amountPaise)}`;
 const issue = e => `${e.code}: ${e.message}`;
 // One line with the Extras & Payment numbers of a new order, as the portal's summary shows them.
 function billText(r) {
@@ -196,7 +198,7 @@ function rebillText(d) {
   const p = d.plan, o = p.old, n = p.new, out = [];
   if (d.dryRun) out.push('DRY RUN, nothing was changed.');
   out.push(`Old: ${o.code} · challan ${o.challan || '-'} · ${o.customer} (${o.phone}) · ${o.status}`, `    ${billLine(o.bill)}`);
-  if (n.bill && n.items.length) out.push(`New: challan ${n.challan || '-'} · due ${n.due}`, ...n.items.map(l => '    ' + `${l.key}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`} = ${rs(l.amountPaise)}`), `    ${billLine(n.bill)}`
+  if (n.bill && n.items.length) out.push(`New: challan ${n.challan || '-'} · due ${n.due}`, ...n.items.map(l => '    ' + (l.description ? typedText(l.key, l) : `${l.key}${l.qty != null ? ` x${l.qty}` : ` ${l.kg} kg, ${l.pieces} pcs`}`) + ` = ${rs(l.amountPaise)}`), `    ${billLine(n.bill)}`
     + (n.extras && n.extras.discountReason ? ` (${n.extras.discountReason})` : ''));
   for (const w of p.warnings || []) out.push('    ~ ' + issue(w));
   if (p.refusal) {
@@ -243,7 +245,8 @@ function human(cmd, d) {
   if (listTables[cmd]) return [pageLine(d, LIST_NOUN[cmd]), ...(d.items.length ? listTables[cmd](d) : [])].join('\n');
   switch (cmd) {
     case 'items': return `${d.total} item(s). Use the key with --item KEY=QTY (per kg: KEY=KGkg:PIECES).\n` +
-      d.items.map(i => `${pad(i.key, 58)} ${pad(i.input === 'qty' ? 'per ' + i.unit : 'per kg + pcs', 13)} ${rs(i.pricePaise).padStart(10)}${i.supported ? '' : '  (not orderable via mcq)'}`).join('\n');
+      d.items.map(i => `${pad(i.key, 58)} ${pad(i.typed ? 'typed price' : i.input === 'qty' ? 'per ' + i.unit : 'per kg + pcs', 13)} ${(i.typed ? 'your ₹' : rs(i.pricePaise)).padStart(10)}${i.supported ? '' : '  (not orderable via mcq)'}`).join('\n')
+      + (d.items.some(i => i.typed) ? '\nTyped items: in --input JSON as { "item": KEY, "qty": N, "description": "JACKET (DC)", "price": "150" } (price per unit).' : '');
     case 'new-order':
     case 'import-orders': return ordersText(d);
     case 'schema': return JSON.stringify(d, null, 2);

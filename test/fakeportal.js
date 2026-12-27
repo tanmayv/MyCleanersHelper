@@ -30,7 +30,11 @@
     { id: 'pl-dc-shirt', service: 'dry_cleaning', category: 'Men', name: 'Shirt', pricingType: 'fixed', unit: 'item', priceInPaise: 9900 },
     { id: 'pl-si-shirt', service: 'steam_ironing', category: 'Men', name: 'Shirt', pricingType: 'fixed', unit: 'item', priceInPaise: 1500 },
     { id: 'pl-wf', service: 'laundry', category: 'Laundry', name: 'Wash & Fold', pricingType: 'variable', unit: 'kg', priceInPaise: 8900 },
-    { id: 'pl-custom', service: 'custom', category: 'Custom', name: 'Custom Item', pricingType: 'fixed', unit: 'item', priceInPaise: 0 },
+    // As live: typed lines carry no list price; the order stores them as fixed qty x typed unit price, text in notes.
+    { id: 'pl-custom', service: 'custom', category: 'Custom', name: 'Custom Item', pricingType: 'variable', unit: 'job', priceInPaise: 0 },
+    { id: 'pl-home-custom', service: 'home_cleaning', category: 'Home Cleaning', name: 'Custom Home Cleaning', pricingType: 'variable', unit: 'job', priceInPaise: 0 },
+    { id: 'pl-starch', service: 'starch', category: 'Starch', name: 'Starch Service', pricingType: 'variable', unit: 'piece', priceInPaise: 0 },
+    { id: 'pl-sofa', service: 'home_cleaning', category: 'Home Service', name: 'Sofa Cleaning', pricingType: 'fixed', unit: 'seat', priceInPaise: 23500 },
   ];
   // The portal's New Order totals (copied from its bundle; see test/extras.test.js): discount, express on the rest, GST, rupee rounding.
   function portalTotals(sub, discountPercent, expressPercent, gstMode) {
@@ -106,6 +110,16 @@
         const lines = [];
         for (const it of body.items || []) {
           const pl = PRICELIST.find(x => x.id === it.serviceItemId);
+          const typed = pl && (pl.service === 'starch' || pl.name === 'Custom Item' || pl.name === 'Custom Home Cleaning');
+          if (pl && typed) {
+            if (!it.customDescription || !(it.customUnitPriceInPaise > 0) || !(it.quantity >= 1)) return err(400, 'Custom item needs a description and price', 'VALIDATION');
+            if (pl.service === 'starch' && it.garmentCount !== it.quantity) violations.push('starch line without garmentCount = quantity');
+            lines.push({ id: `line-${walkIns.length}-${lines.length}`, serviceItemId: pl.id, quantity: it.quantity, pricingType: 'fixed', unit: pl.unit, estimatedQuantity: null,
+              finalizedQuantity: null, garmentCount: pl.service === 'starch' ? it.garmentCount : null, priceInPaise: it.customUnitPriceInPaise, lineTotalInPaise: it.quantity * it.customUnitPriceInPaise,
+              notes: it.customDescription, serviceItem: { id: pl.id, name: pl.name, service: pl.service, category: pl.category, item: pl.name } });
+            continue;
+          }
+          if (it.customDescription != null || it.customUnitPriceInPaise != null) violations.push('custom fields on a list-priced line');
           if (!pl || !pl.priceInPaise) return err(400, 'Unknown service item');
           const variable = pl.pricingType === 'variable', amount = variable ? Math.round(it.estimatedQuantity * pl.priceInPaise) : it.quantity * pl.priceInPaise;
           lines.push({ id: `line-${walkIns.length}-${lines.length}`, serviceItemId: pl.id, quantity: it.quantity, pricingType: pl.pricingType, unit: pl.unit, estimatedQuantity: variable ? it.estimatedQuantity : null,

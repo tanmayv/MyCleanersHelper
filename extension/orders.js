@@ -25,7 +25,8 @@
     'express', 'express_percent', 'discount_percent', 'discount_amount', 'final_total', 'discount_reason', 'pay', 'method', 'delivery', 'address'];
   const MAX_REASON = 200, MAX_ADDR = 120;
   const EXPRESS_DUE_DAYS = 1;       // the portal's Express toggle: due tomorrow (18:00)
-  const LINE_FIELDS = ['item', 'qty', 'kg', 'pieces'];
+  const LINE_FIELDS = ['item', 'qty', 'kg', 'pieces', 'description', 'price'];
+  const MAX_DESC = 100, MAX_UNIT_PAISE = 10000000;            // ₹1,00,000 per unit
 
   const err = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
   const hasCtl = s => /[\x00-\x1f\x7f]/.test(s);
@@ -44,8 +45,11 @@
       let key = [slug(service.replace(/_/g, ' ')).replace(/-/g, '_'), slug(p.category), slug(p.name)].join('/');
       if (byKey.has(key)) key += '-' + p.id.slice(0, 8);          // never seen live; keeps keys unique if it happens
       const supported = SERVICES.includes(service) && p.priceInPaise > 0 && (p.pricingType === 'fixed' || variable);
+      // Lines the portal's New Order screen takes with a typed text and price (its "Custom Item", "Custom Home
+      // Cleaning" and "Starch Service"); stored on the order as qty x unit price with the text in notes.
+      const typed = service === 'starch' ? 'starch' : (service === 'custom' && p.name === 'Custom Item') || (service === 'home_cleaning' && p.name === 'Custom Home Cleaning') ? 'custom' : null;
       const it = { key, id: p.id, name: p.name, service, category: String(p.category || ''), pricingType: variable ? 'variable' : 'fixed',
-        unit: String(p.unit || (variable ? 'kg' : 'item')), pricePaise: p.priceInPaise, input: variable ? 'kg+pieces' : 'qty', supported };
+        unit: String(p.unit || (variable ? 'kg' : 'item')), pricePaise: p.priceInPaise, input: typed ? 'qty+description+price' : variable ? 'kg+pieces' : 'qty', supported, typed };
       items.push(it); byKey.set(key, it); byId.set(p.id, it);
     }
     items.sort((a, b) => a.key.localeCompare(b.key));
@@ -115,8 +119,10 @@
       const sug = suggest(cat, raw.item);
       return { errors: [...errors, { ...err('unknown_item', `Unknown item "${String(raw.item == null ? '' : raw.item).slice(0, 80)}"${sug.length ? '; did you mean ' + sug.join(', ') + '?' : ''}`, `${f}.item`), suggestions: sug }] };
     }
-    if (!it.supported) return { errors: [...errors, err('item_not_supported', `"${it.key}" needs a typed price or description in the portal; mcq only orders laundry, dry cleaning and steam ironing items with a list price`, `${f}.item`)] };
     const qty = num(raw.qty), kg = num(raw.kg), pieces = num(raw.pieces);
+    if (it.typed) return typedLine(it, raw, qty, f, errors);
+    if (raw.description != null || raw.price != null) errors.push(err('bad_item', `"${it.key}" has a list price; description and price are only for ${TYPED_HINT}`, f));
+    if (!it.supported) return { errors: [...errors, err('item_not_supported', `"${it.key}" needs a typed price in the portal; mcq orders laundry, dry cleaning and steam ironing items with a list price, and ${TYPED_HINT} with description and price`, `${f}.item`)] };
     let line;
     if (it.pricingType === 'fixed') {
       if (raw.kg != null || raw.pieces != null) errors.push(err('bad_quantity', `"${it.key}" is priced per ${it.unit}; give qty, not kg/pieces`, f));
@@ -129,6 +135,20 @@
       if (!errors.length) line = { key: it.key, id: it.id, name: it.name, service: it.service, pricingType: 'variable', kg, pieces, unitPaise: it.pricePaise, amountPaise: Math.round(kg * it.pricePaise) };
     }
     return errors.length ? { errors } : { line };
+  }
+
+  const TYPED_HINT = 'Custom Item, Custom Home Cleaning and Starch Service';
+  // A typed line: { item, qty, description, price } (price: rupees per unit, up to 2 decimals).
+  function typedLine(it, raw, qty, f, errors) {
+    if (raw.kg != null || raw.pieces != null) errors.push(err('bad_quantity', `"${it.key}" takes qty, description and price, not kg/pieces`, f));
+    if (!(Number.isInteger(qty) && qty >= 1 && qty <= MAX_QTY)) errors.push(err('bad_quantity', `qty for "${it.key}" must be a whole number 1..${MAX_QTY}`, `${f}.qty`));
+    const d = typeof raw.description === 'string' ? raw.description.trim().replace(/\s+/g, ' ') : '';
+    if (!d || d.length > MAX_DESC || hasCtl(d)) errors.push(err('bad_description', `"${it.key}" needs a description of 1..${MAX_DESC} characters (what the bill shows)`, `${f}.description`));
+    const ps = typeof raw.price === 'number' ? String(raw.price) : typeof raw.price === 'string' ? raw.price.trim() : '';
+    const unit = RUPEES_RE.test(ps) ? Math.round(parseFloat(ps) * 100) : NaN;
+    if (!(unit > 0 && unit <= MAX_UNIT_PAISE)) errors.push(err('bad_price', `"${it.key}" needs a price per unit in rupees, more than 0 and at most ₹1,00,000, up to 2 decimals`, `${f}.price`));
+    if (errors.length) return { errors };
+    return { line: { key: it.key, id: it.id, name: it.name, service: it.service, pricingType: 'fixed', typed: it.typed, description: d, qty, unitPaise: unit, amountPaise: qty * unit } };
   }
 
   /* ---------- Money: the portal's New Order totals (Extras & Payment step), in paise ----------
@@ -295,7 +315,7 @@
         raw.items.forEach((l, j) => {
           const c = checkLine(cat, l, j);
           if (c.errors) { r.errors.push(...c.errors); return; }
-          if (keys.has(c.line.key)) { r.errors.push(err('duplicate_item', `"${c.line.key}" is listed twice; add the quantities`, `items[${j}].item`)); return; }
+          if (!c.line.typed && keys.has(c.line.key)) { r.errors.push(err('duplicate_item', `"${c.line.key}" is listed twice; add the quantities`, `items[${j}].item`)); return; }
           keys.add(c.line.key); r.lines.push(c.line);
         });
         r.subtotalPaise = r.lines.reduce((s, l) => s + l.amountPaise, 0);
@@ -348,12 +368,19 @@
 
   /* A portal order (GET /orders/{id}) back to a new-order row: same customer, items, notes, delivery, express and
    * discount, due date kept (or today if it has passed). -> { row, unsupported: [text], warnings: [{ code, message }] }.
-   * Lines mcq cannot order (custom, starch, home cleaning, or no longer on the price list) are listed in unsupported. */
+   * Typed lines (Custom Item, Custom Home Cleaning, Starch) keep their text, quantity and unit price. Lines mcq cannot
+   * order (other items without a list price, or no longer on the price list) are listed in unsupported. */
   function rowFromOrder(raw, cat, today) {
     const md = (raw && raw.metadata) || {}, unsupported = [], warnings = [], items = [];
     for (const it of Array.isArray(raw.items) ? raw.items : []) {
       const si = it.serviceItem || {}, label = `${it.quantity ?? ''} ${Core.customTitle(it) || si.name || 'item'}`.trim();
       const c = cat.byId.get(String(it.serviceItemId || si.id || ''));
+      if (c && c.typed) {                           // same text, quantity and unit price as the old line
+        const d = String(it.notes == null ? '' : it.notes).trim(), price = it.priceInPaise;
+        if (!d || !Number.isInteger(it.quantity) || !Number.isInteger(price) || price <= 0) { unsupported.push(label); continue; }
+        items.push({ item: c.key, qty: it.quantity, description: d, price: (price / 100).toFixed(2) });
+        continue;
+      }
       if (!c || !c.supported) { unsupported.push(label); continue; }
       if (c.pricingType === 'variable') {
         const kg = typeof it.finalizedQuantity === 'number' ? it.finalizedQuantity : it.estimatedQuantity, pcs = it.garmentCount;
@@ -389,9 +416,11 @@
     const x = r.extras || { express: false, expressPercent: 0, discountPercent: 0, discountReason: '', payMode: 'pay_later', method: null, paidNowPaise: 0, delivery: 'pickup', address: null };
     const services = SERVICE_ORDER.filter(s => r.lines.some(l => l.service === s));
     const b = {
-      items: r.lines.map(l => l.pricingType === 'variable'
-        ? { serviceItemId: l.id, quantity: 1, estimatedQuantity: l.kg, garmentCount: l.pieces }
-        : { serviceItemId: l.id, quantity: l.qty }),
+      items: r.lines.map(l => l.typed
+        ? { serviceItemId: l.id, quantity: l.qty, customDescription: l.description, customUnitPriceInPaise: l.unitPaise, ...(l.typed === 'starch' ? { garmentCount: l.qty } : {}) }
+        : l.pricingType === 'variable'
+          ? { serviceItemId: l.id, quantity: 1, estimatedQuantity: l.kg, garmentCount: l.pieces }
+          : { serviceItemId: l.id, quantity: l.qty }),
       challanAutoAssign: false,
       challanNumber: r.challan,
       orderMode: 'walk_in',
@@ -422,7 +451,7 @@
       row: r.row, challan: r.challan, status: r.errors.length ? 'invalid' : 'ok',
       customer: r.customer ? { name: r.customer.name, phone: Core.phoneShow(r.phone), existing: !!r.customer.existing } : (r.phone ? { name: r.name, phone: Core.phoneShow(r.phone), existing: null } : null),
       due: r.due || null, notes: r.notes || null,
-      lines: r.lines.map(l => ({ item: l.key, name: l.name, ...(l.pricingType === 'fixed' ? { qty: l.qty } : { kg: l.kg, pieces: l.pieces }), unitPaise: l.unitPaise, amountPaise: l.amountPaise })),
+      lines: r.lines.map(l => ({ item: l.key, name: l.name, ...(l.typed ? { description: l.description } : {}), ...(l.pricingType === 'fixed' ? { qty: l.qty } : { kg: l.kg, pieces: l.pieces }), unitPaise: l.unitPaise, amountPaise: l.amountPaise })),
       pieces: r.pieces, subtotalPaise: r.subtotalPaise,
       extras: r.extras ? { express: r.extras.express, expressPercent: r.extras.expressPercent, discountPercent: r.extras.discountPercent, discountReason: r.extras.discountReason || null,
         discountFrom: r.extras.discountFrom, pay: r.extras.payMode, method: r.extras.method, delivery: r.extras.delivery, address: r.extras.address } : null,
@@ -473,6 +502,9 @@
           properties: { item: { type: 'string', description: 'Item key from `mcq items` (service/category/name), or the pricelist id.' }, qty: { type: 'integer', minimum: 1, maximum: MAX_QTY } } },
         { type: 'object', title: 'Per-kg item (pricingType variable)', required: ['item', 'kg', 'pieces'], additionalProperties: false,
           properties: { item: { type: 'string' }, kg: { type: 'number', exclusiveMinimum: 0, maximum: MAX_KG, multipleOf: 0.01, description: 'Estimated weight' }, pieces: { type: 'integer', minimum: 1, maximum: MAX_PIECES, description: 'Garment count' } } },
+        { type: 'object', title: 'Typed item (Custom Item, Custom Home Cleaning, Starch Service)', required: ['item', 'qty', 'description', 'price'], additionalProperties: false,
+          properties: { item: { type: 'string' }, qty: { type: 'integer', minimum: 1, maximum: MAX_QTY }, description: { type: 'string', minLength: 1, maxLength: MAX_DESC, description: 'What the bill shows, e.g. "JACKET (DC)"' },
+            price: { type: ['string', 'number'], description: 'Rupees per unit, up to 2 decimals; the line is qty x price' } } },
       ],
     };
     const order = {
@@ -482,7 +514,7 @@
         challan: { type: 'string', minLength: 1, maxLength: MAX_CHALLAN, description: 'Challan (slip) number. Refused if already used in the portal or elsewhere in the input; leading zeros are ignored when comparing.' },
         name: { type: 'string', minLength: 1, maxLength: MAX_NAME, description: 'Customer name. If the phone already belongs to a portal customer, that customer (and name) is reused.' },
         phone: { type: 'string', description: '10-digit Indian mobile; +91 / leading 0 and spaces are accepted.' },
-        items: { type: 'array', minItems: 1, maxItems: MAX_LINES, items: line, description: 'Each item at most once.' },
+        items: { type: 'array', minItems: 1, maxItems: MAX_LINES, items: line, description: 'Each item at most once (typed items may repeat with different descriptions).' },
         notes: { type: 'string', maxLength: MAX_NOTES },
         due: { type: 'string', format: 'date', description: `Due date YYYY-MM-DD (India), today..+${MAX_DUE_DAYS} days. Default: today + ${DEFAULT_DUE_DAYS} (express: today + ${EXPRESS_DUE_DAYS}).` },
         express: { type: ['boolean', 'string'], description: 'Express delivery (true/yes). Default no.' },

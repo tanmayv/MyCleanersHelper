@@ -66,7 +66,9 @@ test('checkRows: every field rule reports a stable code and field', () => {
     [{ due: '2026-12-25' }, 'bad_due'], [{ due: '2026-02-30' }, 'bad_due'], [{ due: '29/12/2026' }, 'bad_due'], [{ due: '2027-12-01' }, 'bad_due'],
     [{ items: [] }, 'missing_items'], [{ items: 'shirt' }, 'missing_items'], [{ items: Array(51).fill({ item: 'steam_ironing/men/shirt', qty: 1 }) }, 'too_many_items'],
     [{ items: [{ item: 'steam_ironing/men/shrt', qty: 1 }] }, 'unknown_item'],
-    [{ items: [{ item: 'starch/starch/starch', qty: 1 }] }, 'item_not_supported'],
+    [{ items: [{ item: 'starch/starch/starch', qty: 1 }] }, 'bad_description'],          // typed: needs description and price
+    [{ items: [{ item: 'starch/starch/starch', qty: 1, description: 'Saree', price: '0' }] }, 'bad_price'],
+    [{ items: [{ item: 'dry_cleaning/men/shirt', qty: 1, description: 'x', price: '5' }] }, 'bad_item'],
     [{ items: [{ item: 'steam_ironing/men/shirt', qty: 0 }] }, 'bad_quantity'], [{ items: [{ item: 'steam_ironing/men/shirt', qty: 1.5 }] }, 'bad_quantity'],
     [{ items: [{ item: 'steam_ironing/men/shirt', kg: 2, pieces: 3 }] }, 'bad_quantity'],
     [{ items: [{ item: 'laundry/laundry/wash-and-fold', qty: 2 }] }, 'bad_quantity'],
@@ -255,7 +257,8 @@ test('agent create-orders: short challans and full search pages fall back to rea
 test('agent items: supported items by default, filters, --all', async () => {
   const api = fakePortal();
   const all = await Agent.handle(ctxFor(api), 'items', {});
-  assert.equal(all.total, 5); assert.ok(all.items.every(i => i.supported));
+  assert.equal(all.total, 6, 'list-priced items plus the typed starch line'); assert.ok(all.items.every(i => i.supported));
+  assert.deepEqual(all.items.filter(i => i.typed).map(i => [i.key, i.typed, i.input]), [['starch/starch/starch', 'starch', 'qty+description+price']]);
   assert.deepEqual((await Agent.handle(ctxFor(api), 'items', { service: 'dry_cleaning' })).items.map(i => i.key), ['dry_cleaning/men/shirt', 'dry_cleaning/women/choli-plus-lehanga-plus-dupatta']);
   assert.deepEqual((await Agent.handle(ctxFor(api), 'items', { search: 'shirt' })).items.map(i => i.key), ['dry_cleaning/men/shirt', 'steam_ironing/kids/t-shirt', 'steam_ironing/men/shirt']);
   assert.equal((await Agent.handle(ctxFor(api), 'items', { all: true })).total, 7);

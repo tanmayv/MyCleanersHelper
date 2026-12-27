@@ -190,7 +190,7 @@
     const reason = newChallan ? `Re-billed as <new order code> (challan ${newChallan})` : '';
     const plan = {
       old: { id: old.id, code: old.code, challan: old.challan, status: old.status, customer: old.name, phone: Core.phoneShow(old.phone), version: old.version, items: old.items, bill: oldBill },
-      new: { challan: newChallan, due: r.due, bill: r.bill, extras: r.extras, items: r.lines.map(l => ({ key: l.key, qty: l.qty, kg: l.kg, pieces: l.pieces, amountPaise: l.amountPaise })) },
+      new: { challan: newChallan, due: r.due, bill: r.bill, extras: r.extras, items: r.lines.map(l => ({ key: l.key, qty: l.qty, kg: l.kg, pieces: l.pieces, ...(l.typed ? { description: l.description, unitPaise: l.unitPaise } : {}), amountPaise: l.amountPaise })) },
       steps: ['create', 'verify_total', 'cancel_old', ...steps.map(s => `status:${s}`), ...(collectPaise ? [`pay:${collectPaise}:${args.method}`] : []), ...(args.print ? ['print'] : [])],
       to: target ? Core.TARGETS[target] : null, collectPaise, method: collectPaise ? args.method : null, print: !!args.print,
       cancelReason: reason, warnings: r.warnings, refusal: problem,
@@ -363,10 +363,10 @@
         // The pricelist as the item enum for new orders. Read-only.
         const store = await api.store();
         const cat = Orders.catalog(await api.pricelist(store.id));
-        let items = cat.items.filter(i => i.supported || args.all);
+        let items = cat.items.filter(i => i.supported || i.typed || args.all);
         if (args.service) items = items.filter(i => i.service === args.service);
         if (args.search) { const q = String(args.search).toLowerCase(); items = items.filter(i => i.key.includes(Orders.slug(q)) || i.name.toLowerCase().includes(q)); }
-        return { total: items.length, items: items.map(i => ({ key: i.key, id: i.id, name: i.name, service: i.service, category: i.category, pricingType: i.pricingType, unit: i.unit, pricePaise: i.pricePaise, input: i.input, supported: i.supported })) };
+        return { total: items.length, items: items.map(i => ({ key: i.key, id: i.id, name: i.name, service: i.service, category: i.category, pricingType: i.pricingType, unit: i.unit, pricePaise: i.pricePaise, input: i.input, supported: i.supported || !!i.typed, typed: i.typed || null })) };
       }
       // Read-only lists with filters and pagination (extension/lists.js); GET requests only.
       case 'orders-list': return Lists.ordersList(api.getList, args);
