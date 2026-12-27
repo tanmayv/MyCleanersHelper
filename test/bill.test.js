@@ -75,6 +75,27 @@ const SPEC_EXAMPLE = [
   '           Terms and conditions apply',
 ];
 
+// The portal stores a custom line as the generic "Custom Item" (or "Custom Home Cleaning", or any starch item) with the
+// typed description in notes, and titles the line by that note; the bill must print the note, not "CUSTOM ITEM".
+test('bill: custom, starch and custom home-cleaning lines print their typed description', () => {
+  const m = model(order({ items: [
+    { priceInPaise: 25000, lineTotalInPaise: 25000, notes: ' Blue silk curtains ', serviceItem: { name: 'Custom Item', service: 'custom' } },
+    { priceInPaise: 5000, lineTotalInPaise: 5000, notes: 'Light starch', serviceItem: { name: 'Starch Saree', service: 'starch' } },
+    { priceInPaise: 90000, lineTotalInPaise: 90000, notes: 'Sofa 3 seater', serviceItem: { name: 'Custom Home Cleaning', service: 'home_cleaning' } },
+    { priceInPaise: 1000, lineTotalInPaise: 1000, notes: '', serviceItem: { name: 'Custom Item', service: 'custom' } },
+    { priceInPaise: 2000, lineTotalInPaise: 2000, notes: 'fold only', serviceItem: { name: 'Shirt', service: 'laundry' } },
+  ] }));
+  assert.deepEqual(m.groups.map(g => [g.name, g.lines.map(l => l.name)]), [
+    ['CUSTOM', ['BLUE SILK CURTAINS', 'CUSTOM ITEM']],
+    ['STARCH', ['LIGHT STARCH']],
+    ['HOME CLEANING', ['SOFA 3 SEATER']],
+    ['LAUNDRY', ['SHIRT']],
+  ]);
+  const text = Core.billText(Core.billLines(m, CFG));
+  assert.match(text, /^BLUE SILK CURTAINS\s+-\s+250\.00\s+250\.00$/m);
+  assert.doesNotMatch(text, /^CUSTOM ITEM\s+-\s+250/m);
+});
+
 test('bill: text matches the spec v2 example line for line', () => {
   const lines = Core.billLines(model(), CFG);
   assert.deepEqual(Core.billText(lines).split('\n'), SPEC_EXAMPLE);

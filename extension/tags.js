@@ -72,9 +72,8 @@
   const sameWords = (a, b) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
   // An order line's title as the order page shows it (custom / starch lines are titled by their note).
   function itemTitle(i) {
-    const si = (i && i.serviceItem) || {}, name = str(si.name).trim(), notes = str(i && i.notes).trim();
-    const byNote = (si.service === 'home_cleaning' && name.includes('Custom Home Cleaning')) || (si.service === 'custom' && name.includes('Custom Item')) || si.service === 'starch';
-    return byNote && notes ? notes : (str(si.item).trim() || name || 'Item');
+    const si = (i && i.serviceItem) || {};
+    return Core.customTitle(i) || str(si.item).trim() || str(si.name).trim() || 'Item';
   }
 
   /* ---------- Models ---------- */

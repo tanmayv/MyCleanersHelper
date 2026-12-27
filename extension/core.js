@@ -43,7 +43,7 @@
       custId: String(o.customerId || (c && c.id) || 'walkin:' + phoneDigits(phone)),
       name,
       phone,
-      items: (Array.isArray(o.items) ? o.items : []).map(i => `${i.quantity ?? ''} ${(i.serviceItem && i.serviceItem.name) || ''}`.trim()).filter(Boolean).join(', '),
+      items: (Array.isArray(o.items) ? o.items : []).map(i => `${i.quantity ?? ''} ${customTitle(i) || (i.serviceItem && i.serviceItem.name) || ''}`.trim()).filter(Boolean).join(', '),
       transitions: Array.isArray(o.availableTransitions) ? o.availableTransitions.filter(x => typeof x === 'string') : [],
       payments: (Array.isArray(o.payments) ? o.payments : []).filter(p => p && isInt(p.amountInPaise))
         .map(p => ({ amountPaise: p.amountInPaise, method: String(p.method || ''), status: String(p.status || ''), at: String(p.paidAt || p.createdAt || '') })),
@@ -357,6 +357,14 @@
   };
   const words = s => String(s || '').replace(/_/g, ' ').trim().toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
 
+  // The typed description of a custom, starch or custom home-cleaning line (the portal keeps it in the line's notes
+  // and titles the line by it, on the order page and in its own bill), else ''. Other lines are titled by their item.
+  function customTitle(i) {
+    const si = (i && i.serviceItem) || {}, name = String(si.name || ''), notes = String((i && i.notes) || '').trim();
+    const byNote = (si.service === 'home_cleaning' && name.includes('Custom Home Cleaning')) || (si.service === 'custom' && name.includes('Custom Item')) || si.service === 'starch';
+    return byNote ? notes : '';
+  }
+
   // Item lines of a raw portal order, grouped by service (e.g. CUSTOM, DRY CLEAN).
   function billItems(raw) {
     const groups = new Map();
@@ -369,7 +377,7 @@
       const amount = intOr(i.lineTotalInPaise, Math.round(rate * (qty == null ? 1 : qty)));
       const g = String(si.service || si.category || 'Items').replace(/_/g, ' ').toUpperCase();
       if (!groups.has(g)) groups.set(g, []);
-      groups.get(g).push({ name: String(si.name || si.item || 'Item').toUpperCase(), qty, ratePaise: rate, amountPaise: amount });
+      groups.get(g).push({ name: String(customTitle(i) || si.name || si.item || 'Item').toUpperCase(), qty, ratePaise: rate, amountPaise: amount });
     }
     return [...groups].map(([name, lines]) => ({ name, lines }));
   }
@@ -518,7 +526,7 @@
     return bills;
   }
 
-  return { OPEN_STATUSES, TARGETS, METHODS, METHOD_LABEL, McqError, normOrder, isOpen, phoneDigits, phoneNational, phoneShow, customers,
+  return { OPEN_STATUSES, TARGETS, METHODS, METHOD_LABEL, McqError, normOrder, isOpen, phoneDigits, phoneNational, phoneShow, customers, customTitle,
     lookup, filterOrders, clampPaise, parseRupeesStrict, rs, rsPlain, statusPath, canTarget, defaults, syncPay, methodsLabel, itemMethod, picked, buildPlan, idemKey,
     BULK_TARGETS, STATUS_RANK, isBackward, buildBulkPlan,
     executePlan, payOnce, retryPayment, receiptLines, newestFirst, orderAge, challanShow,
